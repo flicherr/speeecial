@@ -21,6 +21,7 @@ namespace
 {
 constexpr auto overlay_class = L"speeecial.Overlay.1.0";
 constexpr UINT sprite_size = 16;
+constexpr UINT flake_opacity_levels = 8;
 
 LRESULT CALLBACK overlay_proc(HWND window, UINT message, WPARAM wparam,
                               LPARAM lparam)
@@ -183,7 +184,10 @@ struct Renderer::Impl {
 	ComPtr<ID2D1Device> d2d;
 	ComPtr<IDCompositionDevice> composition;
 	ComPtr<IVirtualDesktopManager> desktops;
-	std::array<ComPtr<IDCompositionSurface>, 3> sprites, chunk_sprites;
+	std::array<std::array<ComPtr<IDCompositionSurface>, flake_opacity_levels>,
+	           3>
+		flake_sprites;
+	std::array<ComPtr<IDCompositionSurface>, 3> chunk_sprites;
 	std::array<ComPtr<IDCompositionEffectGroup>, 9> opacity_palette;
 	std::vector<std::unique_ptr<MonitorScene>> monitors;
 	std::vector<Simulation *> active_simulations;
@@ -220,8 +224,10 @@ struct Renderer::Impl {
 	~Impl()
 	{
 		clear_scene();
-		for (auto &sprite : sprites) {
-			sprite.Reset();
+		for (auto &shape : flake_sprites) {
+			for (auto &sprite : shape) {
+				sprite.Reset();
+			}
 		}
 		for (auto &sprite : chunk_sprites) {
 			sprite.Reset();
@@ -369,9 +375,6 @@ struct Renderer::Impl {
 				  d2d.Get(), __uuidof(IDCompositionDevice),
 				  reinterpret_cast<void **>(composition.GetAddressOf())),
 		      "DCompositionCreateDevice2");
-		// Share nine constant opacity effects (including zero) across all
-		// particles; do not allocate a separate effect object for every
-		// snowflake.
 		for (std::size_t i = 0; i < opacity_palette.size(); ++i) {
 			check(composition->CreateEffectGroup(
 					  opacity_palette[i].GetAddressOf()),
@@ -379,18 +382,36 @@ struct Renderer::Impl {
 			check(opacity_palette[i]->SetOpacity(static_cast<float>(i) / 8.0f),
 			      "Set palette opacity");
 		}
-		for (UINT index = 0; index < sprites.size(); ++index) {
-			check(composition->CreateSurface(sprite_size, sprite_size,
-			                                 DXGI_FORMAT_B8G8R8A8_UNORM,
-			                                 DXGI_ALPHA_MODE_PREMULTIPLIED,
-			                                 sprites[index].GetAddressOf()),
-			      "Create snowflake surface");
-			SurfaceDraw draw(sprites[index].Get(), sprite_size, sprite_size);
-			auto *dc = draw.context();
-			ComPtr<ID2D1SolidColorBrush> brush;
-			check(dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1),
-			                                brush.GetAddressOf()),
-			      "Create sprite brush");
+		create_flake_sprites();
+		create_chunk_sprites();
+	}
+
+	void create_flake_sprites()
+	{
+		ComPtr<ID2D1DeviceContext> dc;
+		check(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+		                               dc.GetAddressOf()),
+		      "Create snowflake atlas context");
+		ComPtr<ID2D1Bitmap1> atlas;
+		const auto props = D2D1::BitmapProperties1(
+			D2D1_BITMAP_OPTIONS_TARGET,
+			D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+		                      D2D1_ALPHA_MODE_PREMULTIPLIED));
+		const auto count = static_cast<UINT>(flake_sprites.size());
+		check(dc->CreateBitmap(D2D1::SizeU(count * sprite_size, sprite_size),
+		                       nullptr, 0, props, atlas.GetAddressOf()),
+		      "Create snowflake atlas");
+		dc->SetTarget(atlas.Get());
+		dc->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+		ComPtr<ID2D1SolidColorBrush> brush;
+		check(dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1),
+		                                brush.GetAddressOf()),
+		      "Create snow brush");
+		dc->BeginDraw();
+		dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+		for (UINT index = 0; index < count; ++index) {
+			dc->SetTransform(D2D1::Matrix3x2F::Translation(
+				static_cast<float>(index * sprite_size), 0));
 			const auto center = D2D1::Point2F(8, 8);
 			if (index < 2) {
 				for (int layer = 0; layer < 4; ++layer) {
@@ -415,8 +436,34 @@ struct Renderer::Impl {
 					             1.25f);
 				}
 			}
-			draw.finish();
 		}
+		check(dc->EndDraw(), "Draw snowflake atlas");
+		dc->SetTarget(nullptr);
+		// Apply opacity to the completed shape once. DWM blends each shared
+		// sprite directly and only its small bounds can damage the desktop.
+		const float width = static_cast<float>(sprite_size);
+		const auto dest = D2D1::RectF(0, 0, width, width);
+		for (UINT index = 0; index < count; ++index) {
+			const float x = static_cast<float>(index * sprite_size);
+			const auto source = D2D1::RectF(x, 0, x + width, width);
+			for (UINT level = 0; level < flake_opacity_levels; ++level) {
+				auto &sprite = flake_sprites[index][level];
+				check(composition->CreateSurface(
+						  sprite_size, sprite_size, DXGI_FORMAT_B8G8R8A8_UNORM,
+						  DXGI_ALPHA_MODE_PREMULTIPLIED, sprite.GetAddressOf()),
+				      "Create snowflake surface");
+				SurfaceDraw draw(sprite.Get(), sprite_size, sprite_size);
+				const float opacity = (level + 1.0f) / flake_opacity_levels;
+				draw.context()->DrawBitmap(
+					atlas.Get(), &dest, opacity,
+					D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
+				draw.finish();
+			}
+		}
+	}
+
+	void create_chunk_sprites()
+	{
 		for (unsigned index = 0; index < chunk_sprites.size(); ++index) {
 			check(composition->CreateSurface(
 					  sprite_size, sprite_size, DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -472,15 +519,12 @@ struct Renderer::Impl {
 			ParticleVisual v;
 			check(composition->CreateVisual(v.visual.GetAddressOf()),
 			      "Create snowflake visual");
-			check(v.visual->SetContent(sprites[p.sprite].Get()),
-			      "Set snowflake content");
-			const float scale = p.size / static_cast<float>(sprite_size);
-			check(v.visual->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale)),
-			      "Scale snowflake");
-			v.opacity = std::clamp(
-				static_cast<unsigned>(std::lround(p.opacity * 8)), 1u, 8u);
-			check(v.visual->SetEffect(opacity_palette[v.opacity].Get()),
-			      "Snowflake opacity");
+			v.opacity = std::clamp(static_cast<unsigned>(std::lround(
+									   p.opacity * flake_opacity_levels)),
+			                       1u, flake_opacity_levels);
+			check(v.visual->SetContent(
+					  flake_sprites[p.sprite][v.opacity - 1].Get()),
+			      "Snowflake content");
 			v.shown = true;
 			check(scene.flakes->AddVisual(v.visual.Get(), FALSE, nullptr),
 			      "Attach snowflake");
@@ -514,16 +558,28 @@ struct Renderer::Impl {
 		for (std::size_t i = 0; i < particles.size(); ++i) {
 			auto &v = scene.particles[i];
 			const auto &p = particles[i];
-			set_shown(v, particle_visible(p.x, p.y, p.size));
+			const float half = p.size * 0.5f;
+			const float x = p.x - half - static_cast<float>(bounds.left);
+			const float y = p.y - half - static_cast<float>(bounds.top);
+			const bool shown =
+				x < static_cast<float>(bounds.right - bounds.left) &&
+				y < static_cast<float>(bounds.bottom - bounds.top) &&
+				x + p.size > 0 && y + p.size > 0 &&
+				particle_visible(p.x, p.y, p.size);
+			if (v.shown != shown) {
+				check(v.visual->SetContent(
+						  shown ? flake_sprites[p.sprite][v.opacity - 1].Get()
+								: nullptr),
+				      "Snowflake visibility");
+				v.shown = shown;
+			}
 			if (!v.shown) {
 				continue;
 			}
-			check(v.visual->SetOffsetX(p.x - p.size * 0.5f -
-			                           static_cast<float>(bounds.left)),
-			      "Move snowflake X");
-			check(v.visual->SetOffsetY(p.y - p.size * 0.5f -
-			                           static_cast<float>(bounds.top)),
-			      "Move snowflake Y");
+			const float scale = p.size / static_cast<float>(sprite_size);
+			check(v.visual->SetTransform(
+					  D2D1::Matrix3x2F(scale, 0, 0, scale, x, y)),
+			      "Position snowflake");
 		}
 		const auto debris = scene.simulation.debris();
 		for (std::size_t i = 0; i < debris.size(); ++i) {
@@ -1280,14 +1336,6 @@ void Renderer::set_settings(Settings settings)
 		} else {
 			if (size_changed) {
 				s->simulation.set_flake_size(settings.flake_size);
-				const auto particles = s->simulation.particles();
-				for (std::size_t i = 0; i < particles.size(); ++i) {
-					const float scale =
-						particles[i].size / static_cast<float>(sprite_size);
-					check(s->particles[i].visual->SetTransform(
-							  D2D1::Matrix3x2F::Scale(scale, scale)),
-					      "Resize snowflake");
-				}
 			}
 			impl_->move_particles(*s);
 		}

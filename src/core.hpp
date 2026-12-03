@@ -157,7 +157,7 @@ class Simulation {
 
   private:
 	float random(float lo, float hi);
-	void respawn(Particle &particle, bool spread);
+	void respawn(Particle &particle, float spread);
 	std::mt19937 random_;
 	Rect bounds_{0, 0, 1, 1};
 	float scale_ = 1, time_ = 0;

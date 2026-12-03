@@ -209,7 +209,8 @@ void Simulation::configure(Rect bounds, float scale, std::size_t count,
 		p.opacity = random(0.35f, 0.95f);
 		p.phase = random(0, 6.2831853f);
 		p.sway = random(3, 15) * scale_;
-		respawn(p, true);
+		// Stagger arrivals over the time it takes a flake to cross the display.
+		respawn(p, bounds_.height());
 	}
 	debris_.resize(std::min(slots, max_debris));
 	next_debris_ = 0;
@@ -228,11 +229,10 @@ void Simulation::set_flake_size(int mean_size) noexcept
 	flake_size_ = mean_size;
 }
 
-void Simulation::respawn(Particle &p, bool spread)
+void Simulation::respawn(Particle &p, float spread)
 {
 	p.x = random(bounds_.left, bounds_.right);
-	p.y = spread ? random(bounds_.top - p.size, bounds_.bottom)
-	             : bounds_.top - p.size - random(0, 35) * scale_;
+	p.y = bounds_.top - p.size - random(0, spread);
 	p.drift = 0;
 	p.lift = 0;
 }
@@ -381,6 +381,7 @@ void Simulation::update(float dt, const Settings &settings,
 		cursor.active = false;
 	}
 	const float damping = std::exp(-2.0f * dt);
+	const float respawn_spread = 35 * scale_;
 	for (auto &p : particles_) {
 		const float old_x = p.x, old_y = p.y;
 		p.phase = std::fmod(p.phase + dt * 0.9f, 6.2831853f);
@@ -389,22 +390,19 @@ void Simulation::update(float dt, const Settings &settings,
 		cursor_force(p.x, p.y, cursor, scale_, dt, p.drift, p.lift);
 		p.x += (breeze + p.sway * std::sin(p.phase) + p.drift) * dt;
 		p.y += std::clamp(p.speed + p.lift, -500 * scale_, 900 * scale_) * dt;
-		if (auto hit = landscape.collide(old_x, old_y, p.x, p.y, settings)) {
-			// Area grows quadratically with the size setting. Keep the original
-			// accumulation rate at the default mean size of 6.
-			landscape.deposit(*hit, p.size * 0.07f * flake_size_ / 6.0f);
-			// Continue screen-space weather below this edge instead of starving
-			// nested foreground windows and the taskbar by restarting at the
-			// top.
+		// Flakes staged above this monitor can overlap another display.
+		if (auto hit = landscape.collide(old_x, old_y, p.x, p.y, settings, 0,
+		                                 bounds_)) {
 			const auto *surface = landscape.find(hit->id);
-			if (surface && surface->snapshot.kind == SurfaceKind::window) {
-				p.x = random(bounds_.left, bounds_.right);
-				p.y = surface->snapshot.rect.top + p.size +
-				      random(1, 10) * scale_;
-			} else {
-				respawn(p, false);
+			// Some flakes pass in front of windows and reach lower edges.
+			if (surface && (surface->snapshot.kind == SurfaceKind::taskbar ||
+			                random(0, 1) < 0.5f)) {
+				// Area grows quadratically with the size setting. Keep the
+				// original deposit at the default mean size of 6.
+				landscape.deposit(*hit, p.size * 0.07f * flake_size_ / 6.0f);
+				respawn(p, respawn_spread);
+				continue;
 			}
-			continue;
 		}
 		if (p.x < bounds_.left - p.size) {
 			p.x = bounds_.right + p.size;
@@ -413,7 +411,7 @@ void Simulation::update(float dt, const Settings &settings,
 			p.x = bounds_.left - p.size;
 		}
 		if (p.y > bounds_.bottom + p.size) {
-			respawn(p, false);
+			respawn(p, respawn_spread);
 		}
 	}
 	for (auto &p : debris_) {

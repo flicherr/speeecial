@@ -405,12 +405,18 @@ void Landscape::synchronize(std::span<const SurfaceSnapshot> snapshots,
 	}
 }
 
-std::optional<Collision> Landscape::collide(float x0, float y0, float x1,
-                                            float y1, const Settings &settings,
-                                            SurfaceId ignore) const noexcept
+std::optional<Collision>
+Landscape::collide(float x0, float y0, float x1, float y1,
+                   const Settings &settings, SurfaceId ignore,
+                   Rect collision_bounds) const noexcept
 {
 	if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) ||
 	    !std::isfinite(y1) || y1 <= y0) {
+		return {};
+	}
+	const bool bounded = collision_bounds.valid();
+	if (bounded &&
+	    (y1 < collision_bounds.top || y0 >= collision_bounds.bottom)) {
 		return {};
 	}
 	std::optional<Collision> nearest;
@@ -431,6 +437,7 @@ std::optional<Collision> Landscape::collide(float x0, float y0, float x1,
 			x = x0 + (x1 - x0) * t;
 		}
 		if (t < 0 || t > 1 || x < r.left || x > r.right ||
+		    (bounded && !collision_bounds.contains(x, top)) ||
 		    (nearest && t >= nearest->t)) {
 			continue;
 		}

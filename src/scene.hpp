@@ -64,7 +64,8 @@ class Landscape {
 	bool begin_foreground_transition(std::optional<Rect> fullscreen);
 	std::optional<Collision> collide(float x0, float y0, float x1, float y1,
 	                                 const Settings &settings,
-	                                 SurfaceId ignore = 0) const noexcept;
+	                                 SurfaceId ignore = 0,
+	                                 Rect collision_bounds = {}) const noexcept;
 	void deposit(const Collision &hit, float amount) noexcept;
 	bool occluded(Rect rect, int before_z = 0x7fffffff,
 	              Rect supporting_body = {}) const noexcept;

@@ -330,6 +330,11 @@ void snowflake_size_and_accumulation()
 			        "New particles must use the selected size after changing "
 			        "density");
 		}
+		for (const auto &p : sim.particles().subspan(original.size())) {
+			require(p.y + p.size * 0.5f <= 0,
+			        "Increasing density must introduce snow from above the "
+			        "display");
+		}
 	}
 	const auto first_deposit = [](int mean) {
 		Landscape world;
@@ -1190,9 +1195,6 @@ void nested_windows_receive_continuous_snow()
 	SurfaceSnapshot inner{2, {70, 150, 250, 235}, 1, 5, SurfaceKind::window, SurfaceState::visible};
 	sync(world, {outer, inner, floor_surface()}, settings, {{outer.rect, 10}, {inner.rect, 5}});
 	Simulation sim(123);
-	// All initial flakes start ABOVE the enclosing window. This reproduces
-	// starvation even if the old random startup distribution briefly hid it.
-	sim.configure({0, -180, 320, -20}, 1, 450, 0);
 	sim.configure({0, 0, 320, 320}, 1, 450, 0);
 	for (int i = 0; i < 2700; ++i) {
 		sim.update(1.0f / 30, settings, world, {});
@@ -1200,6 +1202,63 @@ void nested_windows_receive_continuous_snow()
 	require(total(world.find(1)->snow) > 20, "Outer edge must collect snow");
 	require(total(world.find(2)->snow) > 600, "Nested foreground edge must not be starved");
 	require(total(world.find(100)->snow) > 1000, "Windows above must not starve the taskbar");
+}
+
+void snowfall_settles_and_restarts_above_display()
+{
+	const Rect display{-320, -240, 0, 80};
+	const SurfaceSnapshot window{1, {-320, -160, 0, -20}, 1.5f, 1};
+	const SurfaceSnapshot taskbar{
+		2, {-320, 40, 0, 80}, 1.5f, 0, SurfaceKind::taskbar};
+	Simulation sim(46);
+	sim.configure(display, 1.5f, 1, 0);
+	const float upper_edge = (sim.particles().front().y + display.top) * 0.5f;
+	const SurfaceSnapshot upper_taskbar{
+		3,
+		{display.left, upper_edge, display.right, display.top},
+		1.5f,
+		0,
+		SurfaceKind::taskbar};
+	Settings settings;
+	settings.wind = Wind::calm;
+	Landscape world;
+	sync(world, {window, taskbar, upper_taskbar}, settings);
+	const auto above_display = [&] {
+		const auto &flake = sim.particles().front();
+		return flake.y + flake.size * 0.5f <= display.top;
+	};
+	require(above_display(), "Initial snowfall must start above the display");
+	constexpr float dt = 0.1f;
+	const auto &window_bank = world.find(window.id)->snow;
+	const auto &taskbar_bank = world.find(taskbar.id)->snow;
+	bool reached_window = false, reached_taskbar = false;
+	for (int frame = 0; frame < 1000; ++frame) {
+		const auto &flake = sim.particles().front();
+		const float expected_y = flake.y + flake.speed * dt;
+		const auto window_revision = window_bank.revision();
+		const auto taskbar_revision = taskbar_bank.revision();
+		sim.update(dt, settings, world, {});
+		const bool settled_on_window =
+			window_bank.revision() != window_revision;
+		const bool settled_on_taskbar =
+			taskbar_bank.revision() != taskbar_revision;
+		require(world.find(upper_taskbar.id)->snow.empty(),
+		        "Staged flakes must not land on another display");
+		if (settled_on_window || settled_on_taskbar) {
+			require(above_display(),
+			        "A settled flake must restart above the display");
+			reached_window |= settled_on_window;
+			reached_taskbar |= settled_on_taskbar;
+			if (reached_window && reached_taskbar) {
+				return;
+			}
+		} else if (expected_y <= display.bottom + flake.size) {
+			require(std::abs(flake.y - expected_y) < 0.001f,
+			        "Passing flakes must continue without teleporting");
+		}
+	}
+	throw std::runtime_error(
+		"Snowfall must settle on both the window and the taskbar");
 }
 
 void maximized_window_has_no_bank()
@@ -1217,7 +1276,6 @@ void maximized_window_has_no_bank()
 	const auto hit = world.collide(100, -10, 100, 300, settings);
 	require(hit && hit->id == 100, "Maximized window must not intercept snow headed for taskbar");
 	Simulation sim(11);
-	sim.configure({0, -120, 320, -10}, 1, 200, 0);
 	sim.configure({0, 0, 320, 320}, 1, 200, 0);
 	for (int i = 0; i < 1200; ++i) {
 		sim.update(1.0f / 30, settings, world, {});
@@ -1464,6 +1522,8 @@ int main()
 		{"stable_identity_and_limits", stable_identity_and_limits},
 		{"nested_windows_receive_continuous_snow",
 	     nested_windows_receive_continuous_snow},
+		{"snowfall_settles_and_restarts_above_display",
+	     snowfall_settles_and_restarts_above_display},
 		{"maximized_window_has_no_bank", maximized_window_has_no_bank},
 		{"clips_follow_geometry_without_changing_snow",
 	     clips_follow_geometry_without_changing_snow},

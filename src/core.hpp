@@ -58,7 +58,6 @@ using SurfaceId = std::uint64_t;
 struct Particle {
 	float x{}, y{}, speed{}, size{}, opacity{}, phase{}, sway{}, drift{},
 		lift{};
-	unsigned sprite{};
 };
 
 struct Debris {

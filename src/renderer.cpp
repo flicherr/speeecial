@@ -184,8 +184,7 @@ struct Renderer::Impl {
 	ComPtr<ID2D1Device> d2d;
 	ComPtr<IDCompositionDevice> composition;
 	ComPtr<IVirtualDesktopManager> desktops;
-	std::array<std::array<ComPtr<IDCompositionSurface>, flake_opacity_levels>,
-	           3>
+	std::array<ComPtr<IDCompositionSurface>, flake_opacity_levels>
 		flake_sprites;
 	std::array<ComPtr<IDCompositionSurface>, 3> chunk_sprites;
 	std::array<ComPtr<IDCompositionEffectGroup>, 9> opacity_palette;
@@ -224,10 +223,8 @@ struct Renderer::Impl {
 	~Impl()
 	{
 		clear_scene();
-		for (auto &shape : flake_sprites) {
-			for (auto &sprite : shape) {
-				sprite.Reset();
-			}
+		for (auto &sprite : flake_sprites) {
+			sprite.Reset();
 		}
 		for (auto &sprite : chunk_sprites) {
 			sprite.Reset();
@@ -391,17 +388,16 @@ struct Renderer::Impl {
 		ComPtr<ID2D1DeviceContext> dc;
 		check(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
 		                               dc.GetAddressOf()),
-		      "Create snowflake atlas context");
-		ComPtr<ID2D1Bitmap1> atlas;
+		      "Create snowflake bitmap context");
+		ComPtr<ID2D1Bitmap1> bitmap;
 		const auto props = D2D1::BitmapProperties1(
 			D2D1_BITMAP_OPTIONS_TARGET,
 			D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
 		                      D2D1_ALPHA_MODE_PREMULTIPLIED));
-		const auto count = static_cast<UINT>(flake_sprites.size());
-		check(dc->CreateBitmap(D2D1::SizeU(count * sprite_size, sprite_size),
-		                       nullptr, 0, props, atlas.GetAddressOf()),
-		      "Create snowflake atlas");
-		dc->SetTarget(atlas.Get());
+		check(dc->CreateBitmap(D2D1::SizeU(sprite_size, sprite_size), nullptr,
+		                       0, props, bitmap.GetAddressOf()),
+		      "Create snowflake bitmap");
+		dc->SetTarget(bitmap.Get());
 		dc->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
 		ComPtr<ID2D1SolidColorBrush> brush;
 		check(dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1),
@@ -409,56 +405,31 @@ struct Renderer::Impl {
 		      "Create snow brush");
 		dc->BeginDraw();
 		dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-		for (UINT index = 0; index < count; ++index) {
-			dc->SetTransform(D2D1::Matrix3x2F::Translation(
-				static_cast<float>(index * sprite_size), 0));
-			const auto center = D2D1::Point2F(8, 8);
-			if (index < 2) {
-				for (int layer = 0; layer < 4; ++layer) {
-					const float radius =
-						6.5f - static_cast<float>(layer) * 1.2f;
-					brush->SetColor(D2D1::ColorF(
-						0.95f, 0.98f, 1,
-						layer == 3 ? 0.85f : 0.08f + 0.08f * layer));
-					dc->FillEllipse(
-						D2D1::Ellipse(center, radius,
-					                  radius * (index == 0 ? 1.0f : 0.8f)),
-						brush.Get());
-				}
-			} else {
-				brush->SetColor(D2D1::ColorF(0.97f, 0.99f, 1, 0.9f));
-				for (int arm = 0; arm < 3; ++arm) {
-					const float angle = static_cast<float>(arm) * 1.04719755f;
-					const float x = std::cos(angle) * 5.5f,
-								y = std::sin(angle) * 5.5f;
-					dc->DrawLine(D2D1::Point2F(8 - x, 8 - y),
-					             D2D1::Point2F(8 + x, 8 + y), brush.Get(),
-					             1.25f);
-				}
-			}
+		const auto center =
+			D2D1::Point2F(sprite_size * 0.5f, sprite_size * 0.5f);
+		for (int layer = 0; layer < 4; ++layer) {
+			const float radius = 6.5f - static_cast<float>(layer) * 1.2f;
+			brush->SetColor(D2D1::ColorF(
+				0.95f, 0.98f, 1, layer == 3 ? 0.85f : 0.08f + 0.08f * layer));
+			dc->FillEllipse(D2D1::Ellipse(center, radius, radius), brush.Get());
 		}
-		check(dc->EndDraw(), "Draw snowflake atlas");
+		check(dc->EndDraw(), "Draw snowflake bitmap");
 		dc->SetTarget(nullptr);
 		// Apply opacity to the completed shape once. DWM blends each shared
 		// sprite directly and only its small bounds can damage the desktop.
 		const float width = static_cast<float>(sprite_size);
 		const auto dest = D2D1::RectF(0, 0, width, width);
-		for (UINT index = 0; index < count; ++index) {
-			const float x = static_cast<float>(index * sprite_size);
-			const auto source = D2D1::RectF(x, 0, x + width, width);
-			for (UINT level = 0; level < flake_opacity_levels; ++level) {
-				auto &sprite = flake_sprites[index][level];
-				check(composition->CreateSurface(
-						  sprite_size, sprite_size, DXGI_FORMAT_B8G8R8A8_UNORM,
-						  DXGI_ALPHA_MODE_PREMULTIPLIED, sprite.GetAddressOf()),
-				      "Create snowflake surface");
-				SurfaceDraw draw(sprite.Get(), sprite_size, sprite_size);
-				const float opacity = (level + 1.0f) / flake_opacity_levels;
-				draw.context()->DrawBitmap(
-					atlas.Get(), &dest, opacity,
-					D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &source);
-				draw.finish();
-			}
+		for (UINT level = 0; level < flake_opacity_levels; ++level) {
+			auto &sprite = flake_sprites[level];
+			check(composition->CreateSurface(
+					  sprite_size, sprite_size, DXGI_FORMAT_B8G8R8A8_UNORM,
+					  DXGI_ALPHA_MODE_PREMULTIPLIED, sprite.GetAddressOf()),
+			      "Create snowflake surface");
+			SurfaceDraw draw(sprite.Get(), sprite_size, sprite_size);
+			const float opacity = (level + 1.0f) / flake_opacity_levels;
+			draw.context()->DrawBitmap(bitmap.Get(), &dest, opacity,
+			                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+			draw.finish();
 		}
 	}
 
@@ -522,8 +493,7 @@ struct Renderer::Impl {
 			v.opacity = std::clamp(static_cast<unsigned>(std::lround(
 									   p.opacity * flake_opacity_levels)),
 			                       1u, flake_opacity_levels);
-			check(v.visual->SetContent(
-					  flake_sprites[p.sprite][v.opacity - 1].Get()),
+			check(v.visual->SetContent(flake_sprites[v.opacity - 1].Get()),
 			      "Snowflake content");
 			v.shown = true;
 			check(scene.flakes->AddVisual(v.visual.Get(), FALSE, nullptr),
@@ -568,8 +538,7 @@ struct Renderer::Impl {
 				particle_visible(p.x, p.y, p.size);
 			if (v.shown != shown) {
 				check(v.visual->SetContent(
-						  shown ? flake_sprites[p.sprite][v.opacity - 1].Get()
-								: nullptr),
+						  shown ? flake_sprites[v.opacity - 1].Get() : nullptr),
 				      "Snowflake visibility");
 				v.shown = shown;
 			}

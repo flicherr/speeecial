@@ -209,7 +209,6 @@ void Simulation::configure(Rect bounds, float scale, std::size_t count,
 		p.opacity = random(0.35f, 0.95f);
 		p.phase = random(0, 6.2831853f);
 		p.sway = random(3, 15) * scale_;
-		p.sprite = static_cast<unsigned>(random_() % 3);
 		respawn(p, true);
 	}
 	debris_.resize(std::min(slots, max_debris));

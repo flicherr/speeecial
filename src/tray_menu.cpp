@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <exception>
 #include <oleacc.h>
+#include <random>
 #include <shellscalingapi.h>
 #include <vector>
 
@@ -219,12 +220,13 @@ struct TrayMenu::Impl {
 		title.value = CreateFontIndirectW(&font);
 		font.lfHeight = -px(11);
 		badge_font.value = CreateFontIndirectW(&font);
-		// A tiny cached tile, not a full-size menu bitmap or an animation
-		// timer.
+		// Cache a stable noise tile so repainting never changes the pattern.
+		constexpr int cells_per_side = 32;
+		const int texture_side = px(cells_per_side * 4);
 		BITMAPINFO tile{};
 		tile.bmiHeader = {sizeof(BITMAPINFOHEADER),
-		                  px(8),
-		                  -px(8),
+		                  texture_side,
+		                  -texture_side,
 		                  1,
 		                  32,
 		                  BI_RGB,
@@ -237,15 +239,31 @@ struct TrayMenu::Impl {
 		texture.value = CreateDIBSection(nullptr, &tile, DIB_RGB_COLORS,
 		                                 &pixels, nullptr, 0);
 		if (texture.value && pixels) {
-			for (int y = 0; y < px(8); ++y) {
-				for (int x = 0; x < px(8); ++x) {
-					const auto c =
-						((x / std::max(1, px(4)) + y / std::max(1, px(4))) & 1)
-							? colors.texture
-							: colors.background;
-					static_cast<DWORD *>(pixels)[y * px(8) + x] =
-						(static_cast<DWORD>(GetRValue(c)) << 16) |
-						(static_cast<DWORD>(GetGValue(c)) << 8) | GetBValue(c);
+			std::array<DWORD, 4> shades{};
+			for (int i = 0; i < 4; ++i) {
+				const auto channel = [i](BYTE from, BYTE to) {
+					return static_cast<DWORD>((from * (3 - i) + to * i) / 3);
+				};
+				shades[i] = (channel(GetRValue(colors.background),
+				                     GetRValue(colors.texture))
+				             << 16) |
+				            (channel(GetGValue(colors.background),
+				                     GetGValue(colors.texture))
+				             << 8) |
+				            channel(GetBValue(colors.background),
+				                    GetBValue(colors.texture));
+			}
+			std::array<DWORD, cells_per_side * cells_per_side> cells{};
+			std::minstd_rand random(0x5eed);
+			for (auto &cell : cells) {
+				cell = shades[random() % shades.size()];
+			}
+			for (int y = 0; y < texture_side; ++y) {
+				const int row = y * cells_per_side / texture_side;
+				for (int x = 0; x < texture_side; ++x) {
+					const int column = x * cells_per_side / texture_side;
+					static_cast<DWORD *>(pixels)[y * texture_side + x] =
+						cells[row * cells_per_side + column];
 				}
 			}
 			background.value = CreatePatternBrush(texture.value);
@@ -294,6 +312,7 @@ struct TrayMenu::Impl {
 
 	struct Frame {
 		HWND window{};
+		HMENU menu{};
 		HRGN original{}, outline{};
 		int width{}, height{};
 	};
@@ -484,52 +503,85 @@ struct TrayMenu::Impl {
 			return;
 		}
 		const int w = r.right - r.left, h = r.bottom - r.top,
-				  q = std::max(1, px(2));
+				  q = std::max(1, px(3)), depth = std::max(1, px(4));
 		if (w == f.width && h == f.height) {
 			return;
 		}
-		if (w < 24 * q || h < 10 * q) {
+		if (w < 40 * q || h < 10 * q) {
 			return;
 		}
-		const int a = w / 3 / q * q, b = 2 * w / 3 / q * q;
-		const POINT outline[]{{3 * q, 0},
-		                      {a, 0},
-		                      {a, q},
-		                      {a + 3 * q, q},
-		                      {a + 3 * q, 0},
-		                      {b, 0},
-		                      {b, q},
-		                      {b + 3 * q, q},
-		                      {b + 3 * q, 0},
-		                      {w - 3 * q, 0},
+		const auto x = [w, q](int numerator, int denominator) {
+			return w * numerator / denominator / q * q;
+		};
+		const POINT outline[]{{4 * q, 0},
+		                      {w - 4 * q, 0},
+		                      {w - 4 * q, q},
 		                      {w - 3 * q, q},
-		                      {w - q, q},
+		                      {w - 3 * q, 2 * q},
+		                      {w - 2 * q, 2 * q},
+		                      {w - 2 * q, 3 * q},
 		                      {w - q, 3 * q},
-		                      {w, 3 * q},
-		                      {w, h - 3 * q},
+		                      {w - q, 4 * q},
+		                      {w, 4 * q},
+		                      {w, h - 4 * q},
+		                      {w - q, h - 4 * q},
 		                      {w - q, h - 3 * q},
-		                      {w - q, h - q},
+		                      {w - 2 * q, h - 3 * q},
+		                      {w - 2 * q, h - 2 * q},
+		                      {w - 3 * q, h - 2 * q},
 		                      {w - 3 * q, h - q},
-		                      {w - 3 * q, h},
-		                      {b + 3 * q, h},
-		                      {b + 3 * q, h - q},
-		                      {b, h - q},
-		                      {b, h},
-		                      {a + 3 * q, h},
-		                      {a + 3 * q, h - q},
-		                      {a, h - q},
-		                      {a, h},
-		                      {3 * q, h},
+		                      {w - 4 * q, h - q},
+		                      {w - 4 * q, h},
+		                      {4 * q, h},
+		                      {4 * q, h - q},
 		                      {3 * q, h - q},
-		                      {q, h - q},
+		                      {3 * q, h - 2 * q},
+		                      {2 * q, h - 2 * q},
+		                      {2 * q, h - 3 * q},
 		                      {q, h - 3 * q},
-		                      {0, h - 3 * q},
-		                      {0, 3 * q},
+		                      {q, h - 4 * q},
+		                      {0, h - 4 * q},
+		                      {0, 4 * q},
+		                      {q, 4 * q},
 		                      {q, 3 * q},
-		                      {q, q},
-		                      {3 * q, q}};
+		                      {2 * q, 3 * q},
+		                      {2 * q, 2 * q},
+		                      {3 * q, 2 * q},
+		                      {3 * q, q},
+		                      {4 * q, q}};
 		HRGN region = CreatePolygonRgn(
 			outline, static_cast<int>(std::size(outline)), WINDING);
+		Gdi<HRGN> cut;
+		cut.value = CreateRectRgn(0, 0, 0, 0);
+		if (!region || !cut.value) {
+			if (region) {
+				DeleteObject(region);
+			}
+			return;
+		}
+		const bool main = f.menu == root.value;
+		const RECT main_cuts[]{{x(1, 7), 0, x(1, 5), depth},
+		                       {x(1, 4), 0, x(1, 2), depth},
+		                       {x(7, 10), 0, x(3, 4), depth},
+		                       {x(1, 6), h - depth, x(1, 4), h},
+		                       {x(3, 5), h - depth, x(2, 3), h},
+		                       {x(5, 6), h - depth, x(9, 10), h}};
+		const RECT submenu_cuts[]{{x(1, 6), 0, x(1, 4), depth},
+		                          {x(2, 3), 0, x(3, 4), depth},
+		                          {x(1, 4), h - depth, x(1, 3), h},
+		                          {x(2, 3), h - depth, x(3, 4), h}};
+		const auto *cuts = main ? main_cuts : submenu_cuts;
+		const auto count =
+			main ? std::size(main_cuts) : std::size(submenu_cuts);
+		for (std::size_t i = 0; i < count; ++i) {
+			const auto &recess = cuts[i];
+			if (!SetRectRgn(cut.value, recess.left, recess.top, recess.right,
+			                recess.bottom) ||
+			    CombineRgn(region, region, cut.value, RGN_DIFF) == ERROR) {
+				DeleteObject(region);
+				return;
+			}
+		}
 		HRGN copy = CreateRectRgn(0, 0, 0, 0);
 		if (!region || !copy ||
 		    CombineRgn(copy, region, nullptr, RGN_COPY) == ERROR) {
@@ -593,11 +645,10 @@ struct TrayMenu::Impl {
 			    owns(menu.hMenu)) {
 				for (int i = 0; i < GetMenuItemCount(menu.hMenu); ++i) {
 					MENUITEMINFOW info{sizeof(info)};
-					info.fMask = MIIM_SUBMENU | MIIM_STATE;
+					info.fMask = MIIM_SUBMENU | MIIM_STATE | MIIM_DATA;
 					RECT row{};
 					if (!GetMenuItemInfoW(menu.hMenu, static_cast<UINT>(i),
 					                      TRUE, &info) ||
-					    !info.hSubMenu ||
 					    !GetMenuItemRect(nullptr, menu.hMenu,
 					                     static_cast<UINT>(i), &row)) {
 						continue;
@@ -606,6 +657,17 @@ struct TrayMenu::Impl {
 					if (row.top < client.top || row.bottom > client.bottom) {
 						continue; // Leave USER32's scrolling arrows
 						          // unobstructed.
+					}
+					if (const auto *entry = find(info.dwItemData);
+					    entry && entry->role == Role::header) {
+						SetDCBrushColor(dc, colors.line);
+						const RECT divider{0, row.bottom - std::max(1, px(1)),
+						                   f.width, row.bottom};
+						FillRect(dc, &divider,
+						         static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+					}
+					if (!info.hSubMenu) {
+						continue;
 					}
 					const int cy = (row.top + row.bottom) / 2,
 							  x = row.right - px(14);
@@ -633,6 +695,36 @@ struct TrayMenu::Impl {
 			}
 		}
 		ReleaseDC(f.window, dc);
+	}
+
+	void paint_item_frame(const DRAWITEMSTRUCT &item,
+	                      const Entry &entry) const noexcept
+	{
+		for (const auto &f : frames) {
+			if (!f.window || f.menu != entry.owner || !f.outline) {
+				continue;
+			}
+			RECT window{}, row{};
+			if (!GetWindowRect(f.window, &window) ||
+			    !GetMenuItemRect(nullptr, entry.owner, entry.menu_position,
+			                     &row)) {
+				return;
+			}
+			Gdi<HRGN> outline;
+			outline.value = CreateRectRgn(0, 0, 0, 0);
+			if (!outline.value || CombineRgn(outline.value, f.outline, nullptr,
+			                                 RGN_COPY) == ERROR) {
+				return;
+			}
+			OffsetRgn(outline.value,
+			          item.rcItem.left - (row.left - window.left),
+			          item.rcItem.top - (row.top - window.top));
+			SetDCBrushColor(item.hDC, colors.line);
+			FrameRgn(item.hDC, outline.value,
+			         static_cast<HBRUSH>(GetStockObject(DC_BRUSH)),
+			         std::max(1, px(1)), std::max(1, px(1)));
+			return;
+		}
 	}
 
 	static LRESULT CALLBACK frame_proc(HWND window, UINT message, WPARAM wp,
@@ -694,6 +786,7 @@ struct TrayMenu::Impl {
 									reinterpret_cast<UINT_PTR>(self),
 									reinterpret_cast<DWORD_PTR>(self))) {
 								f.window = msg.hwnd;
+								f.menu = menu.hMenu;
 								f.original = original;
 							} else if (original) {
 								DeleteObject(original);
@@ -822,10 +915,11 @@ struct TrayMenu::Impl {
 				width_limit,
 				std::max(px(menu == root.value ? 282 : 208), content_width)));
 			e.height = static_cast<UINT>(
-				role == Role::header    ? std::max(px(38), body_height + px(12))
-				: role == Role::section ? std::max(px(20), body_height + px(3))
+				role == Role::header ? std::max(px(36), body_height + px(10))
+				: role == Role::section
+					? std::max(px(32), static_cast<int>(label_size.cy) + px(18))
 				: role == Role::separator
-					? px(7)
+					? px(11)
 					: std::max({px(26), body_height + px(8),
 			                    e.badge_height + px(4)}));
 		}
@@ -1128,6 +1222,19 @@ bool TrayMenu::draw(const DRAWITEMSTRUCT &item) const noexcept
 	}
 	IntersectClipRect(dc, item.rcItem.left, item.rcItem.top, item.rcItem.right,
 	                  item.rcItem.bottom);
+
+	// The recessed outline overlaps the first and last owner-drawn rows.
+	// Restore it in the same DC after every row update, including selection.
+	struct ItemFrame {
+		const Impl &menu;
+		const DRAWITEMSTRUCT &item;
+		const Entry &entry;
+
+		~ItemFrame()
+		{
+			menu.paint_item_frame(item, entry);
+		}
+	} frame{s, item, *e};
 	FillRect(dc, &item.rcItem, s.background.value);
 	SetBkMode(dc, TRANSPARENT);
 	SelectObject(dc, GetStockObject(DC_BRUSH));
@@ -1218,17 +1325,16 @@ bool TrayMenu::draw(const DRAWITEMSTRUCT &item) const noexcept
 		DrawTextW(dc, e->value.c_str(), -1, &text,
 		          DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 		SetDCBrushColor(dc, c.line);
-		for (int x = r.left + px(12); x < r.right - px(12); x += px(5)) {
-			RECT dot{x, r.bottom - px(2), x + std::max(1, px(1)),
-			         r.bottom - px(1)};
-			FillRect(dc, &dot, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-		}
+		const RECT divider{r.left, r.bottom - std::max(1, px(1)), r.right,
+		                   r.bottom};
+		FillRect(dc, &divider, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
 		return true;
 	}
 	if (e->role == Role::section) {
 		SelectObject(dc, s.small_font.value);
 		SetTextColor(dc, c.muted);
-		RECT text{r.left + px(12), r.top + px(2), r.right - px(12), r.bottom};
+		RECT text{r.left + px(12), r.top + px(10), r.right - px(12),
+		          r.bottom - px(8)};
 		DrawTextW(dc, e->label.c_str(), -1, &text,
 		          DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 		return true;

@@ -2,6 +2,7 @@
 #include "localization.hpp"
 #include "popup_order.hpp"
 #include "scene.hpp"
+#include "settings_profile.hpp"
 #include "window_inventory.hpp"
 #include "window_policy.hpp"
 #include <algorithm>
@@ -221,6 +222,64 @@ void popup_order_is_per_monitor()
 	        "An application spanning both monitors fences both snow layers");
 	stack = {{40, {100, 100, 100, 100}, true}, {41, {1920, 0, 2020, 100}, true}, {2, right, false}};
 	require(popup_anchor(stack, right) == 0, "Zero-size and off-monitor popups cannot move a snow layer");
+}
+
+void settings_profiles()
+{
+	SettingsProfile original;
+	auto &s = original.settings;
+	s.density = Density::heavy;
+	s.wind = Wind::gusts;
+	s.fps = 240;
+	s.flake_size = 12;
+	s.height = 40;
+	s.layer = Layer::behind;
+	s.theme = Theme::dark;
+	s.language = Language::english;
+	s.windows = s.collapse = s.shake = s.show_capture = s.accumulate = false;
+	s.cursor = s.melt = s.pause_battery = true;
+	s.pause_fullscreen = false;
+	original.autostart = true;
+	original.automatic_updates = false;
+	const auto text = serialize_settings_profile(original);
+	const auto loaded = parse_settings_profile(text);
+	require(loaded && serialize_settings_profile(*loaded) == text,
+	        "Every effect and preference must survive a profile round trip");
+	require(
+		loaded->settings.fps == 240 &&
+			loaded->settings.language == Language::english &&
+			loaded->autostart && !loaded->automatic_updates,
+		"Profiles must retain performance, language and external preferences");
+	require(parse_settings_profile("\xef\xbb\xbf; backup\n" + text).has_value(),
+	        "UTF-8 BOM and INI comments must be accepted");
+	const auto replace = [&](const std::string &from, const std::string &to) {
+		auto modified = text;
+		modified.replace(modified.find(from), from.size(), to);
+		return modified;
+	};
+	for (const auto &invalid :
+	     {std::string{}, std::string("[other]\nFPS=30\n"),
+	      replace("ProfileVersion=1", "ProfileVersion=2"),
+	      replace("FPS=240\n", ""), replace("FPS=240", "FPS=240junk"),
+	      replace("FPS=240", "FPS=999999999999999999999"),
+	      replace("FPS=240", "FPS=144\nFPS=240"), replace("FPS=240", "FPS="),
+	      replace("FPS=240", "FPS=120"), replace("Density=3", "Density=-1"),
+	      replace("FlakeSize=12", "FlakeSize=99"),
+	      replace("Language=2", "Language=9"),
+	      replace("Autostart=1", "Autostart=2"),
+	      replace("AutomaticUpdates=0", "AutomaticUpdates=-1"),
+	      replace("Melt=1", "Unknown=1"), text + "[other]\nFPS=30\n",
+	      std::string(max_settings_profile_bytes + 1, ' ')}) {
+		require(
+			!parse_settings_profile(invalid),
+			"Malformed, incomplete and unsupported profiles must be rejected");
+	}
+	const auto defaults = serialize_settings_profile(SettingsProfile{});
+	const auto restored = parse_settings_profile(defaults);
+	require(restored && restored->settings.fps == 30 &&
+	            restored->settings.flake_size == 6 && !restored->autostart &&
+	            restored->automatic_updates,
+	        "Default settings must also round trip");
 }
 
 void settings_and_limits()
@@ -1483,6 +1542,7 @@ int main()
 {
 	const std::pair<const char *, void (*)()> tests[] = {
 		{"settings_and_limits", settings_and_limits},
+		{"settings_profiles", settings_profiles},
 		{"snowflake_size_and_accumulation", snowflake_size_and_accumulation},
 		{"transient_window_roles", transient_window_roles},
 		{"window_inventory_recovery", window_inventory_recovery},

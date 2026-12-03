@@ -10,6 +10,8 @@
 #include <powrprof.h>
 #include <psapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <sstream>
 #include <wtsapi32.h>
 
@@ -55,6 +57,9 @@ enum Command : UINT {
 	cmd_update_auto,
 	cmd_update_install,
 	cmd_update_page,
+	cmd_reset_settings,
+	cmd_save_settings,
+	cmd_load_settings,
 	cmd_density = 200,
 	cmd_wind = 220,
 	cmd_fps = 240,
@@ -64,6 +69,60 @@ enum Command : UINT {
 	cmd_language = 510,
 	cmd_flake_size = 520
 };
+
+std::optional<std::filesystem::path> settings_file(HWND owner, bool save,
+                                                   Language language)
+{
+	ComPtr<IFileDialog> dialog;
+	check(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog,
+	                       nullptr, CLSCTX_INPROC_SERVER,
+	                       IID_PPV_ARGS(dialog.GetAddressOf())),
+	      "Create settings file dialog");
+	ComPtr<IShellItem> documents;
+	check(SHGetKnownFolderItem(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr,
+	                           IID_PPV_ARGS(documents.GetAddressOf())),
+	      "Resolve Documents folder");
+	check(dialog->SetDefaultFolder(documents.Get()),
+	      "Set default settings profile folder");
+	FILEOPENDIALOGOPTIONS options{};
+	check(dialog->GetOptions(&options), "Read settings file dialog options");
+	check(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR |
+	                         FOS_PATHMUSTEXIST |
+	                         (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST)),
+	      "Set settings file dialog options");
+	const COMDLG_FILTERSPEC types[]{
+		{localized(Text::settings_file_type, language), L"*.ini"}};
+	check(dialog->SetFileTypes(static_cast<UINT>(std::size(types)), types),
+	      "Set settings file filter");
+	check(dialog->SetDefaultExtension(L"ini"), "Set settings file extension");
+	check(dialog->SetTitle(localized(
+			  save ? Text::save_settings : Text::load_settings, language)),
+	      "Set settings file dialog title");
+	if (save) {
+		check(dialog->SetFileName(L"speeecial-settings.ini"),
+		      "Set settings profile filename");
+	}
+	const auto result = dialog->Show(owner);
+	if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+		return std::nullopt;
+	}
+	check(result, "Show settings file dialog");
+	ComPtr<IShellItem> item;
+	check(dialog->GetResult(item.GetAddressOf()), "Get settings profile file");
+
+	struct PathName {
+		PWSTR value{};
+
+		~PathName()
+		{
+			CoTaskMemFree(value);
+		}
+	} name;
+
+	check(item->GetDisplayName(SIGDN_FILESYSPATH, &name.value),
+	      "Get settings profile path");
+	return std::filesystem::path(name.value);
+}
 }
 
 App::App(HINSTANCE instance) : instance_(instance), settings_(store_.load()) {}
@@ -614,6 +673,17 @@ void App::show_menu()
 			menu.item(sub, cmd_folder, tr(Text::settings_folder),
 			          MenuMark::none, false, MenuGlyph::folder);
 		}
+		{
+			const auto sub = menu.submenu(root, tr(Text::manage_settings),
+			                              MenuGlyph::settings);
+			menu.item(sub, cmd_save_settings, tr(Text::save_settings),
+			          MenuMark::none, false, MenuGlyph::save);
+			menu.item(sub, cmd_load_settings, tr(Text::load_settings),
+			          MenuMark::none, false, MenuGlyph::load);
+			menu.separator(sub);
+			menu.item(sub, cmd_reset_settings, tr(Text::reset_settings),
+			          MenuMark::none, false, MenuGlyph::reset);
+		}
 		menu.separator(root);
 		menu.item(root, cmd_pause, tr(Text::pause), MenuMark::action,
 		          run_mode_ == RunMode::hidden, MenuGlyph::pause,
@@ -741,6 +811,9 @@ void App::update_menu_tip()
 
 void App::command(UINT id)
 {
+	const auto language = resolve_language(
+		settings_.language,
+		PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_RUSSIAN);
 	bool changed = true;
 	if (id >= cmd_flake_size + 2 && id <= cmd_flake_size + 12) {
 		settings_.flake_size = static_cast<int>(id - cmd_flake_size);
@@ -762,6 +835,55 @@ void App::command(UINT id)
 		settings_.language = static_cast<Language>(id - cmd_language);
 	} else {
 		switch (id) {
+		case cmd_save_settings:
+			try {
+				if (const auto file = settings_file(window_, true, language)) {
+					SettingsStore::save_profile(
+						*file, {settings_, SettingsStore::autostart(),
+					            updater_ ? updater_->automatic() : true});
+				}
+			} catch (const std::exception &error) {
+				store_.log(error.what());
+				notify(localized(Text::settings_error, language),
+				       localized(Text::settings_save_failed, language),
+				       NIIF_ERROR);
+			}
+			return;
+		case cmd_load_settings:
+			try {
+				const auto file = settings_file(window_, false, language);
+				if (!file) {
+					return;
+				}
+				const auto profile = SettingsStore::load_profile(*file);
+				if (!profile) {
+					throw std::runtime_error("Invalid settings profile");
+				}
+				if (SettingsStore::autostart() != profile->autostart) {
+					SettingsStore::set_autostart(profile->autostart);
+				}
+				if (updater_ &&
+				    updater_->automatic() != profile->automatic_updates) {
+					updater_->set_automatic(profile->automatic_updates);
+				}
+				settings_ = profile->settings;
+			} catch (const std::exception &error) {
+				store_.log(error.what());
+				notify(localized(Text::settings_error, language),
+				       localized(Text::settings_load_failed, language),
+				       NIIF_ERROR);
+				return;
+			}
+			break;
+		case cmd_reset_settings:
+			if (SettingsStore::autostart()) {
+				SettingsStore::set_autostart(false);
+			}
+			if (updater_ && !updater_->automatic()) {
+				updater_->set_automatic(true);
+			}
+			settings_ = Settings{};
+			break;
 		case cmd_update_check:
 			if (updater_) {
 				updater_->check(true);

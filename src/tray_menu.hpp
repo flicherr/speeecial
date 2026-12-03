@@ -26,6 +26,10 @@ enum class MenuGlyph {
 	folder,
 	file,
 	refresh,
+	settings,
+	save,
+	load,
+	reset,
 	theme,
 	language
 };

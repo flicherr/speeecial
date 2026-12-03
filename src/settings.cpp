@@ -125,6 +125,63 @@ void SettingsStore::log(const std::string &message) const noexcept
 	}
 }
 
+std::optional<SettingsProfile>
+SettingsStore::load_profile(const std::filesystem::path &file)
+{
+	std::ifstream input(file, std::ios::binary);
+	if (!input) {
+		throw std::runtime_error("Cannot open settings profile");
+	}
+	std::string text(max_settings_profile_bytes + 1, '\0');
+	input.read(text.data(), static_cast<std::streamsize>(text.size()));
+	if (input.bad()) {
+		throw std::runtime_error("Cannot read settings profile");
+	}
+	text.resize(static_cast<std::size_t>(input.gcount()));
+	return parse_settings_profile(text);
+}
+
+void SettingsStore::save_profile(const std::filesystem::path &file,
+                                 const SettingsProfile &profile)
+{
+	const auto text = serialize_settings_profile(profile);
+	GUID id{};
+	check(CoCreateGuid(&id), "Create settings profile temporary name");
+	wchar_t suffix[40]{};
+	check_win(StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix))) >
+	              0,
+	          "Format settings profile temporary name");
+	auto temporary = file;
+	temporary += std::wstring(L".") + suffix + L".tmp";
+	UniqueHandle output(CreateFileW(temporary.c_str(), GENERIC_WRITE, 0,
+	                                nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+	                                nullptr));
+	check_win(output.get() != INVALID_HANDLE_VALUE,
+	          "Create settings profile snapshot");
+
+	struct Cleanup {
+		UniqueHandle &output;
+		const std::filesystem::path &file;
+
+		~Cleanup()
+		{
+			output.reset();
+			DeleteFileW(file.c_str());
+		}
+	} cleanup{output, temporary};
+
+	DWORD written = 0;
+	check_win(WriteFile(output.get(), text.data(),
+	                    static_cast<DWORD>(text.size()), &written, nullptr),
+	          "Write settings profile");
+	check_win(written == text.size(), "Write complete settings profile");
+	check_win(FlushFileBuffers(output.get()), "Flush settings profile");
+	output.reset();
+	check_win(MoveFileExW(temporary.c_str(), file.c_str(),
+	                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH),
+	          "Save settings profile");
+}
+
 bool SettingsStore::autostart()
 {
 	RegistryKey key;

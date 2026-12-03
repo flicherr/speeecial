@@ -58,6 +58,7 @@ The menu supports English and Russian. Choose **Language** to follow the system 
 | **Start with Windows** | Launch the app when you sign in |
 | **Updates** | Check for a new version, enable automatic checks, install an update, or open the releases page |
 | **Diagnostics** | Restore graphics, save a report, or open the settings and log folder |
+| **Manage settings** | Save settings to a file, load a saved copy, or restore defaults |
 
 Hover over the menu header to see the particle count and selected FPS limit.
 
@@ -74,6 +75,12 @@ Select the active mode again to resume normal operation. To remove only accumula
 ## Settings and updates
 
 Settings are saved automatically to `%LOCALAPPDATA%\speeecial\settings.ini`. Open the folder through **Diagnostics → Settings and log folder**. Settings in the old `%LOCALAPPDATA%\SnowDesk` folder are no longer migrated automatically.
+
+**Manage settings → Save to file…** creates an INI backup of your current settings, including startup with Windows and automatic update checks. **Load from file…** restores a saved copy immediately; invalid or incomplete files leave your settings unchanged.
+
+The file dialogs initially open in **Documents**, then remember the last folder you used.
+
+**Manage settings → Reset settings** restores the default effects, performance, theme, and language settings immediately. It also disables startup with Windows and enables automatic update checks.
 
 Open **Updates → Check for updates**. If a newer version is available, an **Update to …** command appears: the app downloads the file, verifies it, and restarts. Automatic checks are enabled by default and run at startup at most once a day; installation is never automatic. Only stable releases are considered.
 

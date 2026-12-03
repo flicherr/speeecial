@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core.hpp"
+#include "settings_profile.hpp"
 #include <filesystem>
 #include <string>
 
@@ -12,6 +13,10 @@ class SettingsStore {
 	Settings load() const;
 	void save(const Settings &settings) const;
 	void log(const std::string &message) const noexcept;
+	static std::optional<SettingsProfile>
+	load_profile(const std::filesystem::path &file);
+	static void save_profile(const std::filesystem::path &file,
+	                         const SettingsProfile &profile);
 
 	const std::filesystem::path &directory() const noexcept
 	{

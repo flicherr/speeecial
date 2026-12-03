@@ -16,6 +16,51 @@ bool work_area_maximized(const Blocker &window, Rect taskbar) noexcept
 	       !(window.rect.top <= taskbar.top + 1 &&
 	         window.rect.bottom >= taskbar.bottom - 1);
 }
+
+float mask_corner_radius(const Blocker &blocker, Rect strip) noexcept
+{
+	const auto body = blocker.rect;
+	const auto radius =
+		std::min({static_cast<float>(blocker.corner_radius),
+	              std::floor(body.width() / 2), std::floor(body.height() / 2)});
+	const bool near_side =
+		strip.left < body.left + radius || strip.right > body.right - radius;
+	const bool near_end =
+		strip.top < body.top + radius || strip.bottom > body.bottom - radius;
+	return near_side && near_end ? radius : 0;
+}
+
+void subtract_blocker(Rect piece, Rect body, float radius,
+                      std::vector<Rect> &visible)
+{
+	const auto cut = intersect(piece, body);
+	if (!cut.valid()) {
+		visible.push_back(piece);
+		return;
+	}
+	const auto append = [&](Rect part) {
+		if (part.valid()) {
+			visible.push_back(part);
+		}
+	};
+	append({piece.left, piece.top, piece.right, cut.top});
+	append({piece.left, cut.bottom, piece.right, piece.bottom});
+	append({piece.left, cut.top, cut.left, cut.bottom});
+	append({cut.right, cut.top, piece.right, cut.bottom});
+	// Restore the cutouts inside the bounding box using pixel-aligned clips.
+	for (float row = 0; row < radius; ++row) {
+		const float dy = radius - row - 0.5f;
+		const float inset =
+			std::round(radius - std::sqrt(radius * radius - dy * dy));
+		if (inset == 0) {
+			break;
+		}
+		for (const float y : {body.top + row, body.bottom - row - 1}) {
+			append(intersect(cut, {body.left, y, body.left + inset, y + 1}));
+			append(intersect(cut, {body.right - inset, y, body.right, y + 1}));
+		}
+	}
+}
 }
 
 bool SnowSurface::enabled(const Settings &s) const noexcept
@@ -133,58 +178,55 @@ void Landscape::update_mask(SnowSurface &surface)
 	};
 	mix(strip.width());
 	mix(strip.height());
-	for (const auto &b : blockers_) {
-		if (b.native_popup ||
-		    (surface.snapshot.kind == SurfaceKind::taskbar &&
-		     work_area_maximized(b, surface.snapshot.rect)) ||
-		    b.z_order >= surface.snapshot.z_order ||
-		    !strip.intersects(b.rect)) {
-			continue;
-		}
-		const auto r = intersect(strip, b.rect);
+	const auto blocks_strip = [&](const Blocker &b) {
+		return !b.native_popup && b.z_order < surface.snapshot.z_order &&
+		       !(surface.snapshot.kind == SurfaceKind::taskbar &&
+		         work_area_maximized(b, surface.snapshot.rect)) &&
+		       strip.intersects(b.rect);
+	};
+	const auto mix_bounds = [&](Rect r) {
 		mix(r.left - strip.left);
 		mix(r.top - strip.top);
 		mix(r.right - strip.left);
 		mix(r.bottom - strip.top);
+	};
+	for (const auto &b : blockers_) {
+		if (!blocks_strip(b)) {
+			continue;
+		}
+		const float radius = mask_corner_radius(b, strip);
+		mix(radius);
+		mix_bounds(radius > 0 ? b.rect : intersect(strip, b.rect));
 	}
 	if (surface.mask_signature == hash) {
 		return;
 	}
 	surface.mask_signature = hash;
-	// Cached rectangular mask: geometry changes do not repaint D2D surfaces.
-	std::vector<Rect> pieces{strip}, next;
-	for (const auto &b : blockers_) {
-		if (b.native_popup ||
-		    (surface.snapshot.kind == SurfaceKind::taskbar &&
-		     work_area_maximized(b, surface.snapshot.rect)) ||
-		    b.z_order >= surface.snapshot.z_order ||
-		    !strip.intersects(b.rect)) {
-			continue;
-		}
-		next.clear();
-		for (auto p : pieces) {
-			const auto r = intersect(p, b.rect);
-			if (!r.valid()) {
-				next.push_back(p);
+	std::vector<Rect> pieces, next;
+	const auto build_mask = [&](bool rounded) {
+		pieces.assign(1, strip);
+		for (const auto &b : blockers_) {
+			if (!blocks_strip(b)) {
 				continue;
 			}
-			for (auto part : {Rect{p.left, p.top, p.right, r.top},
-			                  Rect{p.left, r.bottom, p.right, p.bottom},
-			                  Rect{p.left, r.top, r.left, r.bottom},
-			                  Rect{r.right, r.top, p.right, r.bottom}}) {
-				if (part.valid()) {
-					next.push_back(part);
+			const float radius = rounded ? mask_corner_radius(b, strip) : 0;
+			next.clear();
+			for (auto piece : pieces) {
+				subtract_blocker(piece, b.rect, radius, next);
+				if (next.size() > 64) {
+					return false;
 				}
 			}
+			pieces.swap(next);
+			if (pieces.empty()) {
+				break;
+			}
 		}
-		pieces.swap(next);
-		if (pieces.empty()) {
-			break;
-		}
-		if (pieces.size() > 64) {
-			pieces.clear();
-			break;
-		}
+		return true;
+	};
+	// Preserve the visual budget when many rounded windows intersect a bank.
+	if (!build_mask(true) && !build_mask(false)) {
+		pieces.clear();
 	}
 	surface.visible_regions.clear();
 	for (auto r : pieces) {

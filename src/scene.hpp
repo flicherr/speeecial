@@ -32,6 +32,7 @@ struct Blocker {
 	bool maximized = false;
 	bool native_popup =
 		false; // DWM handles its alpha/rounded shape above the overlay.
+	int corner_radius = 0; // Physical pixels in the compositor mask.
 };
 
 struct SnowSurface {

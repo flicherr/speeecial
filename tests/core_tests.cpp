@@ -1286,6 +1286,43 @@ void rectangular_clip_mask_matches_occlusion()
 	}
 }
 
+void rounded_windows_reveal_snow_in_their_corners()
+{
+	Landscape world;
+	const auto w = window();
+	const auto visible = [&](float x, float y) {
+		const auto &bank = *world.find(w.id);
+		const auto strip = bank.snow_bounds();
+		return std::any_of(
+			bank.visible_regions.begin(), bank.visible_regions.end(),
+			[&](Rect r) { return r.contains(x - strip.left, y - strip.top); });
+	};
+	Blocker front{{90, 90, 170, 98}, 0, false, false, 4};
+	sync(world, {w}, {}, {front});
+	seed(world, w.id, 12);
+	require(visible(90.5f, 90.5f) && visible(169.5f, 90.5f) &&
+	            visible(90.5f, 97.5f) && visible(169.5f, 97.5f),
+	        "Snow must show through every corner cutout");
+	require(!visible(99.5f, 90.5f) && !visible(90.5f, 94.5f),
+	        "Snow must stay hidden behind the straight edges");
+	const Blocker other{{86, 87, 100, 95}, 1};
+	sync(world, {w}, {}, {front, other});
+	require(!visible(90.5f, 90.5f) && visible(169.5f, 90.5f),
+	        "Another higher window can cover the corner cutout");
+
+	front.rect = {90, 90, 170, 150};
+	front.corner_radius = 12;
+	sync(world, {w}, {}, {front});
+	require(visible(95.5f, 90.5f), "A larger radius exposes more snow");
+	front.corner_radius = 8;
+	sync(world, {w}, {}, {front});
+	require(!visible(95.5f, 90.5f) && visible(90.5f, 90.5f),
+	        "A radius change invalidates the cached clip");
+	front.corner_radius = 0;
+	sync(world, {w}, {}, {front});
+	require(!visible(90.5f, 90.5f), "Square windows cover their corners");
+}
+
 void avalanche_is_irregular_and_rotates()
 {
 	Landscape world;
@@ -1432,6 +1469,8 @@ int main()
 	     clips_follow_geometry_without_changing_snow},
 		{"rectangular_clip_mask_matches_occlusion",
 	     rectangular_clip_mask_matches_occlusion},
+		{"rounded_windows_reveal_snow_in_their_corners",
+	     rounded_windows_reveal_snow_in_their_corners},
 		{"avalanche_is_irregular_and_rotates",
 	     avalanche_is_irregular_and_rotates},
 		{"cursor_sweep_is_visible_and_can_lift_snow",

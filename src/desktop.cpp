@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cwchar>
@@ -257,6 +258,35 @@ bool get_bounds(HWND window, RECT &rect)
 	       GetWindowRect(window, &rect);
 }
 
+int window_corner_radius(HWND window, const WindowTraits &traits, LONG_PTR ex)
+{
+	if (ex & WS_EX_LAYERED) {
+		return 0;
+	}
+	DWM_WINDOW_CORNER_PREFERENCE preference{};
+	// This attribute is only supported on Windows 11 and later.
+	if (FAILED(DwmGetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE,
+	                                 &preference, sizeof(preference))) ||
+	    preference == DWMWCP_DONOTROUND ||
+	    (preference == DWMWCP_DEFAULT && !traits.full_caption &&
+	     !traits.resizable)) {
+		return 0;
+	}
+	RECT region{};
+	if (GetWindowRgnBox(window, &region) != ERROR) {
+		return 0;
+	}
+	return preference == DWMWCP_ROUNDSMALL ? 4 : 8;
+}
+
+bool is_window_arranged(HWND window)
+{
+	using IsWindowArranged = BOOL(WINAPI *)(HWND);
+	static const auto is_arranged = std::bit_cast<IsWindowArranged>(
+		GetProcAddress(GetModuleHandleW(L"user32.dll"), "IsWindowArranged"));
+	return is_arranged && is_arranged(window);
+}
+
 std::optional<Rect> foreground_fullscreen_bounds() noexcept
 {
 	HWND window = GetForegroundWindow();
@@ -358,6 +388,42 @@ struct DesktopScanner::Impl {
 	struct BlockerEntry {
 		std::size_t index;
 		bool dirty = false;
+		int radius = 0;
+		int radius_px = 0;
+		HMONITOR corner_monitor{};
+		Rect monitor_bounds{};
+
+		void update(HWND window, Blocker &blocker, Rect body)
+		{
+			blocker.rect = body;
+			if (radius == 0) {
+				return;
+			}
+			const auto monitor =
+				MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+			if (monitor != corner_monitor) {
+				corner_monitor = monitor;
+				MONITORINFO info{sizeof(info)};
+				monitor_bounds = GetMonitorInfoW(monitor, &info)
+				                     ? screen_rect(info.rcMonitor)
+				                     : Rect{};
+				UINT dpi = 96, dpi_y = 96;
+				if (FAILED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi,
+				                            &dpi_y))) {
+					dpi = 96;
+				}
+				radius_px = MulDiv(radius, static_cast<int>(dpi), 96);
+			}
+			const bool fills_monitor = monitor_bounds.valid() &&
+			                           body.left <= monitor_bounds.left + 2 &&
+			                           body.top <= monitor_bounds.top + 2 &&
+			                           body.right >= monitor_bounds.right - 2 &&
+			                           body.bottom >= monitor_bounds.bottom - 2;
+			blocker.corner_radius =
+				fills_monitor || IsZoomed(window) || is_window_arranged(window)
+					? 0
+					: radius_px;
+		}
 	};
 
 	std::unordered_map<HWND, BlockerEntry> blocker_indices;
@@ -609,7 +675,8 @@ DesktopSnapshot DesktopScanner::snapshot(bool force)
 					if (body.valid()) {
 						if (auto b = impl_->blocker_indices.find(window);
 						    b != impl_->blocker_indices.end()) {
-							impl_->blockers[b->second.index].rect = body;
+							b->second.update(
+								window, impl_->blockers[b->second.index], body);
 							b->second.dirty = false;
 						}
 						record.surface.rect = body;
@@ -646,7 +713,7 @@ DesktopSnapshot DesktopScanner::snapshot(bool force)
 			if (b.dirty) {
 				RECT r{};
 				if (get_bounds(window, r)) {
-					impl_->blockers[b.index].rect = screen_rect(r);
+					b.update(window, impl_->blockers[b.index], screen_rect(r));
 				}
 				b.dirty = false;
 			}
@@ -818,10 +885,15 @@ DesktopSnapshot DesktopScanner::snapshot(bool force)
 			(ex & WS_EX_LAYERED) && (ex & WS_EX_TRANSPARENT);
 		if (visible && good && !transparent_overlay &&
 		    (!is_taskbar || bar_visible) && result.blockers.size() < 2048) {
-			impl_->blocker_indices.emplace(
-				window, Impl::BlockerEntry{result.blockers.size()});
+			auto &blocker = impl_->blocker_indices
+			                    .try_emplace(window, result.blockers.size())
+			                    .first->second;
 			result.blockers.push_back(
 				{body, rank, !is_taskbar && IsZoomed(window) != FALSE, popup});
+			if (!is_taskbar && !popup) {
+				blocker.radius = window_corner_radius(window, traits, ex);
+				blocker.update(window, result.blockers.back(), body);
+			}
 		}
 		const bool candidate =
 			is_taskbar ||

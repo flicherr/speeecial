@@ -200,7 +200,8 @@ void popup_switching(Renderer &renderer)
 	ShowWindow(stale, SW_SHOWNOACTIVATE);
 	check_win(SetWindowPos(stale, app, 0, 0, 0, 0, flags), "Place stale popup below focused app");
 
-	const auto verify = [&](HWND tip, HWND bubble = nullptr) {
+	const auto verify = [&](HWND tip, HWND bubble = nullptr,
+	                        HWND foreground = nullptr) {
 		bool checked = false;
 		for (HWND w = FindWindowExW(nullptr, nullptr, L"speeecial.Overlay.1.0", nullptr); w;
 		     w = FindWindowExW(nullptr, w, L"speeecial.Overlay.1.0", nullptr)) {
@@ -227,7 +228,8 @@ void popup_switching(Renderer &renderer)
 				throw std::runtime_error("Background/stale popup prevented restoring the topmost band");
 			}
 		}
-		if (!checked || GetForegroundWindow() != app) {
+		if (!checked ||
+		    GetForegroundWindow() != (foreground ? foreground : app)) {
 			throw std::runtime_error("Missing test overlay or rendering stole foreground focus");
 		}
 	};
@@ -384,6 +386,86 @@ void popup_switching(Renderer &renderer)
 			throw std::runtime_error(
 				"Recovery altered the ordinary app's band");
 		}
+	}
+
+	check_win(GetWindowRect(app, &app_bounds), "Get fullscreen browser bounds");
+	check_win(SetWindowPos(bubble, nullptr, app_bounds.left + 63,
+	                       app_bounds.bottom - 25, 200, 25,
+	                       SWP_NOACTIVATE | SWP_NOZORDER),
+	          "Move status bubble to the browser's current bottom edge");
+	const HWND panel = CreateWindowExW(
+		WS_EX_TOOLWINDOW, chrome.lpszClassName, L"Browser downloads panel",
+		WS_POPUP | WS_BORDER, app_bounds.left + 100, app_bounds.top + 100, 300,
+		180, app, nullptr, chrome.hInstance, nullptr);
+	check_win(panel != nullptr, "Create owned browser panel");
+	windows.handles.push_back(panel);
+	const auto panel_style = GetWindowLongPtrW(panel, GWL_EXSTYLE);
+	const HWND extension = CreateWindowExW(
+		WS_EX_TOOLWINDOW, chrome.lpszClassName, L"Nested extension popup",
+		WS_POPUP | WS_BORDER, app_bounds.left + 450, app_bounds.top + 100, 250,
+		180, panel, nullptr, chrome.hInstance, nullptr);
+	check_win(extension != nullptr, "Create nested browser panel");
+	windows.handles.push_back(extension);
+	covered.popups = {panel, bubble, extension};
+	const auto verify_panel_region = [&](bool expected_clip) {
+		for (HWND w = FindWindowExW(nullptr, nullptr, L"speeecial.Overlay.1.0",
+		                            nullptr);
+		     w;
+		     w = FindWindowExW(nullptr, w, L"speeecial.Overlay.1.0", nullptr)) {
+			DWORD pid = 0;
+			GetWindowThreadProcessId(w, &pid);
+			RECT bounds{}, panel_bounds{};
+			GetWindowRect(w, &bounds);
+			GetWindowRect(panel, &panel_bounds);
+			if (pid != GetCurrentProcessId() ||
+			    !screen_rect(bounds).intersects(screen_rect(panel_bounds))) {
+				continue;
+			}
+			HRGN region = CreateRectRgn(0, 0, 0, 0);
+			check_win(region != nullptr,
+			          "Create region for browser panel check");
+			const auto kind = GetWindowRgn(w, region);
+			const bool clipped =
+				!PtInRegion(region, panel_bounds.left + 50 - bounds.left,
+			                panel_bounds.top + 50 - bounds.top);
+			const bool rest_visible = PtInRegion(region, 5, 5) != FALSE;
+			const bool url_visible =
+				PtInRegion(region, app_bounds.left + 100 - bounds.left,
+			               app_bounds.bottom - 10 - bounds.top) != FALSE;
+			const bool nested_clipped =
+				!PtInRegion(region, app_bounds.left + 500 - bounds.left,
+			                app_bounds.top + 150 - bounds.top);
+			DeleteObject(region);
+			if ((kind != ERROR && clipped) != expected_clip ||
+			    (kind != ERROR && nested_clipped) != expected_clip ||
+			    (kind != ERROR && (!rest_visible || !url_visible))) {
+				throw std::runtime_error(
+					"Browser panel must clip only its own snow area");
+			}
+		}
+	};
+	for (unsigned repeat = 0; repeat < 12; ++repeat) {
+		check_win(SetWindowPos(panel, HWND_TOP, app_bounds.left + 100 + repeat,
+		                       app_bounds.top + 100, 300, 180,
+		                       SWP_NOACTIVATE | SWP_SHOWWINDOW),
+		          "Show and move owned browser panel");
+		ShowWindow(bubble, SW_SHOWNOACTIVATE);
+		ShowWindow(extension, SW_SHOWNOACTIVATE);
+		check_win(SetForegroundWindow(extension),
+		          "Activate nested browser panel");
+		renderer.synchronize_desktop(covered);
+		verify(nullptr, bubble, extension);
+		verify_panel_region(true);
+		ShowWindow(extension, SW_HIDE);
+		ShowWindow(panel, SW_HIDE);
+		ShowWindow(bubble, SW_HIDE);
+		SetForegroundWindow(app);
+		renderer.synchronize_desktop(covered);
+		verify(nullptr);
+		verify_panel_region(false);
+	}
+	if (GetWindowLongPtrW(panel, GWL_EXSTYLE) != panel_style) {
+		throw std::runtime_error("Clipping changed the browser panel style");
 	}
 }
 

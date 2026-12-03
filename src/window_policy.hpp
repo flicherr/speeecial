@@ -60,6 +60,12 @@ inline bool is_browser_status_bubble(const WindowTraits &w, Rect bubble,
 	       bubble.right <= owner.right + edge;
 }
 
+inline bool is_browser_panel(const WindowTraits &w) noexcept
+{
+	return w.class_name.starts_with(L"Chrome_WidgetWin_") && w.owned &&
+	       is_native_popup(w);
+}
+
 inline bool taskbar_body_on_screen(Rect body, Rect monitor,
                                    float scale) noexcept
 {

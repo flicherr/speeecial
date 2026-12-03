@@ -376,6 +376,8 @@ void browser_status_layer_policy()
 		"Chrome URL text shifted away from the cursor must stay below snow");
 	auto dialog = chrome;
 	dialog.input_transparent = false;
+	require(is_browser_panel(dialog),
+	        "Owned Chromium popups need local clipping");
 	require(!is_browser_status_bubble(dialog, {650, 775, 1101, 800}, owner, 1),
 	        "An interactive popup in the same location keeps its priority");
 	const Rect maximized{-8, -8, 1928, 1040};
@@ -395,6 +397,7 @@ void browser_status_layer_policy()
 	        "Taskbar tooltips retain priority over snow");
 	chrome.class_name = L"Chrome_WidgetWin_1";
 	chrome.full_caption = true;
+	require(!is_browser_panel(chrome), "Browser app is not a panel");
 	require(!is_browser_status_bubble(chrome, {100, 775, 700, 800}, owner, 1),
 	        "Browser application is not a status bubble");
 }

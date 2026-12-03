@@ -118,6 +118,7 @@ struct MonitorScene {
 	ComPtr<IDCompositionTarget> target;
 	ComPtr<IDCompositionVisual> root, flakes, fragments, banks;
 	std::vector<ParticleVisual> particles, debris;
+	std::vector<Rect> popup_exclusions;
 	bool visible = false, active = false, yielded_z_order = false;
 	float debris_idle = 0;
 	ULONGLONG debris_used_at = 0;
@@ -205,6 +206,7 @@ struct Renderer::Impl {
 	std::vector<HWND> taskbar_windows;
 	std::vector<HWND> ordering_apps;
 	std::vector<PopupStackEntry> popup_stack;
+	std::vector<Rect> browser_panels;
 	POINT last_cursor{};
 	bool cursor_valid = false, capture_excluded = false,
 		 desktop_follow_failed = false;
@@ -570,6 +572,7 @@ struct Renderer::Impl {
 	                      std::span<const HWND> taskbars)
 	{
 		popup_stack.clear();
+		browser_panels.clear();
 		if (popups.empty() && taskbars.empty()) {
 			return;
 		}
@@ -609,6 +612,7 @@ struct Renderer::Impl {
 		}
 		const auto order = popup_window_order(
 			std::span<const HWND>(pending.data(), remaining));
+		std::vector<Rect> applications;
 		const HWND foreground = GetForegroundWindow();
 		for (const auto &entry : order) {
 			if (!remaining) {
@@ -667,6 +671,22 @@ struct Renderer::Impl {
 			const auto traits = window_traits(w, class_name, style, ex);
 			const bool status_bubble =
 				browser_status_bubble(w, traits, screen_rect(bounds));
+			if (!status_bubble && is_browser_panel(traits)) {
+				// Chromium activates its owner again when a panel closes.
+				// Keep snow topmost and exclude just the panel's area.
+				for (const auto &scene : monitors) {
+					const auto monitor = screen_rect(scene->display.bounds);
+					const auto panel = intersect(screen_rect(bounds), monitor);
+					if (panel.valid() &&
+					    std::none_of(applications.begin(), applications.end(),
+					                 [=](Rect app) {
+										 return app.intersects(monitor);
+									 })) {
+						browser_panels.push_back(panel);
+					}
+				}
+				continue;
+			}
 			const bool popup =
 				taskbar_anchor ||
 				(!status_bubble &&
@@ -678,22 +698,75 @@ struct Renderer::Impl {
 			}
 			popup_stack.push_back({reinterpret_cast<std::uintptr_t>(w),
 			                       screen_rect(bounds), popup});
-			// A status bubble, like the app itself, has to stay below snow.
-			// Nothing behind either one on this monitor can be an anchor.
-			if (!popup &&
-			    std::all_of(
-					monitors.begin(), monitors.end(), [&](const auto &s) {
-						return std::any_of(
-							popup_stack.begin(), popup_stack.end(),
-							[&](const auto &entry) {
-								return !entry.popup &&
-					                   entry.bounds.intersects(
-										   screen_rect(s->display.bounds));
-							});
-					})) {
+			// URL text blocks Z-order anchors, but panels below it still
+			// need clipping. Stop only at an application on each monitor.
+			if (!popup && !status_bubble) {
+				applications.push_back(screen_rect(bounds));
+			}
+			if (!applications.empty() &&
+			    std::all_of(monitors.begin(), monitors.end(),
+			                [&](const auto &s) {
+								return std::any_of(
+									applications.begin(), applications.end(),
+									[&](Rect app) {
+										return app.intersects(
+											screen_rect(s->display.bounds));
+									});
+							})) {
 				break;
 			}
 		}
+	}
+
+	void clip_browser_panels(MonitorScene &scene)
+	{
+		const auto &bounds = scene.display.bounds;
+		std::vector<Rect> exclusions;
+		for (Rect panel : browser_panels) {
+			const Rect area = intersect(panel, screen_rect(bounds));
+			if (area.valid()) {
+				exclusions.push_back(area);
+			}
+		}
+		if (exclusions == scene.popup_exclusions) {
+			return;
+		}
+		if (exclusions.empty()) {
+			check_win(SetWindowRgn(scene.window, nullptr, TRUE),
+			          "Restore snow window region");
+		} else {
+			struct Region {
+				HRGN value;
+
+				~Region()
+				{
+					if (value) {
+						DeleteObject(value);
+					}
+				}
+			};
+
+			Region region{CreateRectRgn(0, 0, bounds.right - bounds.left,
+			                            bounds.bottom - bounds.top)};
+			Region hole{CreateRectRgn(0, 0, 0, 0)};
+			check_win(region.value && hole.value, "Create snow window region");
+			for (Rect area : exclusions) {
+				check_win(
+					SetRectRgn(hole.value,
+				               static_cast<int>(area.left) - bounds.left,
+				               static_cast<int>(area.top) - bounds.top,
+				               static_cast<int>(area.right) - bounds.left,
+				               static_cast<int>(area.bottom) - bounds.top),
+					"Set browser panel region");
+				check_win(CombineRgn(region.value, region.value, hole.value,
+				                     RGN_DIFF) != ERROR,
+				          "Exclude browser panel from snow");
+			}
+			check_win(SetWindowRgn(scene.window, region.value, TRUE),
+			          "Clip snow around browser panels");
+			region.value = nullptr; // User32 owns the region after success.
+		}
+		scene.popup_exclusions = std::move(exclusions);
 	}
 
 	HWND covering_window_above(const MonitorScene &scene,
@@ -758,7 +831,8 @@ struct Renderer::Impl {
 				           (std::find(taskbar_windows.begin(),
 				                      taskbar_windows.end(),
 				                      window) != taskbar_windows.end() ||
-				            is_native_popup(traits))) {
+				            (is_native_popup(traits) &&
+				             !is_browser_panel(traits)))) {
 					anchor = window;
 				}
 			}
@@ -772,6 +846,7 @@ struct Renderer::Impl {
 		popup_count = popups.size();
 		read_popup_stack(popups, taskbar_windows);
 		for (auto &s : monitors) {
+			clip_browser_panels(*s);
 			const Rect monitor = screen_rect(s->display.bounds);
 			HWND anchor =
 				reinterpret_cast<HWND>(popup_anchor(popup_stack, monitor));

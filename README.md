@@ -18,7 +18,7 @@ The app lives in the system tray, with every setting available from one compact 
 
 - **Adjustable snowfall.** The **Snowfall** submenu contains two sliders: level (**Off**, **Light**, **Normal**, **Blizzard**) and average snowflake size. Mode changes apply immediately and are saved when the menu closes. Snow can appear in front of windows or behind them.
 - **Snowflake size.** A dedicated slider row in **Snowfall** adjusts the average size from 2 to 12 (default 6). Drag the slider or use the left/right arrow keys; changes apply immediately and are saved when the menu closes. Larger snowflakes build snowbanks faster.
-- **Snow on windows and the taskbar.** Enable each independently, choose from three maximum depths, and let snow melt gradually.
+- **Snow on windows and the taskbar.** Enable each independently, choose from three maximum depths, and let snow melt gradually. When accumulation is enabled, some snowflakes settle on the edges while others continue falling. Falling snowflakes remain visible over the taskbar with snow accumulation both enabled and disabled.
 - **Collapsing and shaken-off snow.** Snow falls when windows close or minimize, shakes loose during sharp movements, and settles on available surfaces below.
 - **Wind and cursor interaction.** Choose calm, gentle, or gusty wind, and optionally let pointer movement affect snowflakes.
 - **Multiple monitors.** Supports different display scales and screen arrangements.

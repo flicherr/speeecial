@@ -524,9 +524,10 @@ void shell_layer(Renderer &renderer, const Display &display)
 				throw std::runtime_error(
 				    "Decorative overlay can interfere with shell fullscreen detection or hit testing");
 			}
-			// Reproduce the old failure: snow above the shell, before any tooltip.
-			check_win(SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE),
-			          "Raise test overlay");
+			// Reproduce falling flakes disappearing behind the taskbar.
+			check_win(SetWindowPos(w, bar, 0, 0, 0, 0,
+			                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE),
+			          "Place snow behind taskbar");
 		}
 	}
 	if (overlays.empty()) {
@@ -534,10 +535,12 @@ void shell_layer(Renderer &renderer, const Display &display)
 	}
 	DesktopSnapshot snapshot;
 	snapshot.taskbars = {bar};
+	snapshot.ordering_apps = {app};
 	renderer.synchronize_desktop(snapshot);
 	for (auto w : overlays) {
-		if (!above(bar, w) || !above(w, app)) {
-			throw std::runtime_error("Expected taskbar > snow > active application before hover");
+		if (!above(w, bar) || !above(w, app)) {
+			throw std::runtime_error(
+				"Expected snow above taskbar and active application");
 		}
 	}
 	const HWND tip =
@@ -557,7 +560,71 @@ void shell_layer(Renderer &renderer, const Display &display)
 	if (GetAncestor(hit, GA_ROOT) != bar) {
 		throw std::runtime_error("Taskbar hit test intercepted by a decorative layer");
 	}
+	snapshot.popups = {tip};
+	renderer.synchronize_desktop(snapshot);
+	for (auto w : overlays) {
+		if (!above(tip, w) || !above(w, bar)) {
+			throw std::runtime_error("Expected tooltip > snow > taskbar");
+		}
+	}
 	ShowWindow(tip, SW_HIDE);
+	const HWND lower_tip = CreateWindowExW(
+		WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC",
+		L"Tooltip below taskbar", WS_POPUP | WS_BORDER, b.left + 500,
+		bar_top - 40, 240, 40, nullptr, nullptr, instance, nullptr);
+	check_win(lower_tip != nullptr, "Create lower shell tooltip");
+	windows.handles.push_back(lower_tip);
+	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+	check_win(SetWindowPos(lower_tip, bar, 0, 0, 0, 0, flags | SWP_SHOWWINDOW),
+	          "Place tooltip below taskbar");
+	snapshot.popups = {lower_tip};
+	const auto bar_style = GetWindowLongPtrW(bar, GWL_EXSTYLE);
+	const auto tip_style = GetWindowLongPtrW(lower_tip, GWL_EXSTYLE);
+	for (int cycle = 0; cycle < 20; ++cycle) {
+		check_win(SetWindowPos(bar, HWND_TOPMOST, 0, 0, 0, 0, flags),
+		          "Raise taskbar above snow again");
+		renderer.synchronize_desktop(snapshot);
+		for (auto w : overlays) {
+			if (!above(w, bar) || !above(w, lower_tip) ||
+			    GetForegroundWindow() != app) {
+				throw std::runtime_error("A taskbar or lower tooltip pulled "
+				                         "snow down or stole focus");
+			}
+			RECT overlay_bounds{};
+			GetWindowRect(w, &overlay_bounds);
+			HRGN region = CreateRectRgn(0, 0, 0, 0);
+			check_win(region != nullptr, "Create shell clip check region");
+			const auto kind = GetWindowRgn(w, region);
+			const bool tip_clipped =
+				!PtInRegion(region, b.left + 550 - overlay_bounds.left,
+			                bar_top - 20 - overlay_bounds.top);
+			const bool bar_visible =
+				PtInRegion(region, b.left + 100 - overlay_bounds.left,
+			               bar_top + 24 - overlay_bounds.top) != FALSE;
+			DeleteObject(region);
+			if (kind == ERROR || !tip_clipped || !bar_visible) {
+				throw std::runtime_error("Clip the lower tooltip while "
+				                         "retaining snow over the taskbar");
+			}
+		}
+	}
+	if (GetWindowLongPtrW(bar, GWL_EXSTYLE) != bar_style ||
+	    GetWindowLongPtrW(lower_tip, GWL_EXSTYLE) != tip_style) {
+		throw std::runtime_error(
+			"Shell ordering changed another window's styles");
+	}
+	ShowWindow(lower_tip, SW_HIDE);
+	snapshot.popups.clear();
+	renderer.synchronize_desktop(snapshot);
+	for (auto w : overlays) {
+		HRGN region = CreateRectRgn(0, 0, 0, 0);
+		const auto kind = GetWindowRgn(w, region);
+		DeleteObject(region);
+		if (kind != ERROR || !above(w, bar)) {
+			throw std::runtime_error(
+				"Dismissal did not restore snow across the taskbar");
+		}
+	}
 	check_win(SetWindowPos(bar, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE),
 	          "Demote synthetic taskbar");
 	renderer.synchronize_desktop(snapshot);

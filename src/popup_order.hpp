@@ -10,10 +10,10 @@ struct PopupStackEntry {
 	bool popup = false;
 };
 
-// Entries must follow LIVE front-to-back order, excluding our overlays,
-// hidden/minimized windows and the desktop/taskbar background. A popup below
-// an application cannot be an anchor for a monitor-sized snow window: doing
-// so would hide the entire scene behind that application.
+// Entries follow LIVE front-to-back order, excluding our overlays, hidden or
+// minimized windows and the desktop. Applications and taskbars have
+// popup=false: they fence anchors so the monitor-sized snow layer stays above
+// their content.
 inline std::uintptr_t popup_anchor(std::span<const PopupStackEntry> stack,
                                    Rect monitor) noexcept
 {

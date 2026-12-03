@@ -469,12 +469,20 @@ void browser_status_layer_policy()
 void shell_taskbar_ordering()
 {
 	const Rect monitor{0, 0, 1920, 1080};
-	// Shell taskbars participate even when the snapshot contains no tooltip yet.
-	std::vector<PopupStackEntry> stack{{10, {0, 1040, 1920, 1080}, true}, {1, monitor, false}};
-	require(popup_anchor(stack, monitor) == 10, "Snow must yield to the visible shell band before hover");
+	// A taskbar is a lower bound, so falling flakes remain visible over it.
+	std::vector<PopupStackEntry> stack{{10, {0, 1040, 1920, 1080}, false},
+	                                   {1, monitor, false}};
+	require(popup_anchor(stack, monitor) == 0,
+	        "Snow must stay above the taskbar");
 	stack.insert(stack.begin(), {20, {100, 1000, 400, 1040}, true});
-	require(popup_anchor(stack, monitor) == 10, "A tooltip above its taskbar stays above the snow layer too");
-	stack = {{1, monitor, false}, {10, {0, 1040, 1920, 1080}, true}};
+	require(popup_anchor(stack, monitor) == 20,
+	        "A tooltip above the taskbar remains above snow");
+	stack = {{10, {0, 1040, 1920, 1080}, false},
+	         {20, {100, 1000, 400, 1040}, true},
+	         {1, monitor, false}};
+	require(popup_anchor(stack, monitor) == 0,
+	        "A lower tooltip must not pull snow behind the taskbar");
+	stack = {{1, monitor, false}, {10, {0, 1040, 1920, 1080}, false}};
 	require(popup_anchor(stack, monitor) == 0, "A taskbar behind a fullscreen game must not drag all snow behind it");
 }
 
@@ -1320,6 +1328,51 @@ void snowfall_settles_and_restarts_above_display()
 		"Snowfall must settle on both the window and the taskbar");
 }
 
+void snowfall_passes_taskbar_while_accumulating()
+{
+	for (float scale : {1.0f, 1.5f, 2.0f}) {
+		for (bool accumulate : {false, true}) {
+			Settings settings;
+			settings.wind = Wind::calm;
+			settings.accumulate = accumulate;
+			const Rect display{0, 0, 320 * scale, 320 * scale};
+			auto taskbar = floor_surface();
+			taskbar.rect = {0, 280 * scale, display.right, display.bottom};
+			taskbar.scale = scale;
+			Landscape world;
+			sync(world, {taskbar}, settings);
+			Simulation sim(54);
+			sim.configure(display, scale, 1, 0);
+			const auto &bank = world.find(taskbar.id)->snow;
+			bool settled = false, passed = false;
+			constexpr float dt = 0.1f;
+			for (int frame = 0; frame < 2000; ++frame) {
+				const auto before = sim.particles().front();
+				const auto revision = bank.revision();
+				const float expected_y = before.y + before.speed * dt;
+				sim.update(dt, settings, world, {});
+				const auto &after = sim.particles().front();
+				if (bank.revision() != revision) {
+					require(
+						accumulate,
+						"Disabled taskbar accumulation must not collect snow");
+					require(after.y + after.size * 0.5f <= display.top,
+					        "A settled flake must respawn above the display");
+					settled = true;
+				} else if (expected_y <= display.bottom + after.size) {
+					require(std::abs(after.y - expected_y) < 0.001f,
+					        "Passing flakes must continue without teleporting");
+					passed |= after.y > taskbar.rect.top &&
+					          after.y < taskbar.rect.bottom;
+				}
+			}
+			require(passed, "Some flakes must fall across the taskbar body");
+			require(settled == accumulate,
+			        "Taskbar snow must accumulate only when enabled");
+		}
+	}
+}
+
 void maximized_window_has_no_bank()
 {
 	Landscape world;
@@ -1584,6 +1637,8 @@ int main()
 	     nested_windows_receive_continuous_snow},
 		{"snowfall_settles_and_restarts_above_display",
 	     snowfall_settles_and_restarts_above_display},
+		{"snowfall_passes_taskbar_while_accumulating",
+	     snowfall_passes_taskbar_while_accumulating},
 		{"maximized_window_has_no_bank", maximized_window_has_no_bank},
 		{"clips_follow_geometry_without_changing_snow",
 	     clips_follow_geometry_without_changing_snow},

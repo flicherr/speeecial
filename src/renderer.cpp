@@ -209,7 +209,7 @@ struct Renderer::Impl {
 	std::vector<HWND> taskbar_windows;
 	std::vector<HWND> ordering_apps;
 	std::vector<PopupStackEntry> popup_stack;
-	std::vector<Rect> browser_panels;
+	std::vector<Rect> popup_regions;
 	POINT last_cursor{};
 	bool cursor_valid = false, capture_excluded = false,
 		 desktop_follow_failed = false;
@@ -597,7 +597,7 @@ struct Renderer::Impl {
 	                      std::span<const HWND> taskbars)
 	{
 		popup_stack.clear();
-		browser_panels.clear();
+		popup_regions.clear();
 		if (popups.empty() && taskbars.empty()) {
 			return;
 		}
@@ -638,6 +638,7 @@ struct Renderer::Impl {
 		const auto order = popup_window_order(
 			std::span<const HWND>(pending.data(), remaining));
 		std::vector<Rect> applications;
+		std::vector<Rect> taskbars_above;
 		const HWND foreground = GetForegroundWindow();
 		for (const auto &entry : order) {
 			if (!remaining) {
@@ -707,16 +708,38 @@ struct Renderer::Impl {
 					                 [=](Rect app) {
 										 return app.intersects(monitor);
 									 })) {
-						browser_panels.push_back(panel);
+						popup_regions.push_back(panel);
 					}
 				}
 				continue;
 			}
 			const bool popup =
-				taskbar_anchor ||
-				(!status_bubble &&
-			     std::find(popups.begin(), popups.end(), w) != popups.end() &&
-			     is_native_popup(traits));
+				!taskbar && !status_bubble &&
+				std::find(popups.begin(), popups.end(), w) != popups.end() &&
+				is_native_popup(traits);
+			if (taskbar_anchor) {
+				// The taskbar is a lower bound for snow, not a popup anchor.
+				taskbars_above.push_back(screen_rect(bounds));
+			} else if (popup) {
+				// A native popup below the taskbar cannot be a Z-order anchor.
+				// Keep it readable by excluding only its area from our layer.
+				for (const auto &scene : monitors) {
+					const auto monitor = screen_rect(scene->display.bounds);
+					const auto area = intersect(screen_rect(bounds), monitor);
+					if (area.valid() &&
+					    std::any_of(taskbars_above.begin(),
+					                taskbars_above.end(),
+					                [=](Rect bar) {
+										return bar.intersects(monitor);
+									}) &&
+					    std::none_of(applications.begin(), applications.end(),
+					                 [=](Rect app) {
+										 return app.intersects(monitor);
+									 })) {
+						popup_regions.push_back(area);
+					}
+				}
+			}
 			if (!popup && !status_bubble && (ex & WS_EX_LAYERED) &&
 			    (ex & WS_EX_TRANSPARENT)) {
 				continue;
@@ -725,7 +748,7 @@ struct Renderer::Impl {
 			                       screen_rect(bounds), popup});
 			// URL text blocks Z-order anchors, but panels below it still
 			// need clipping. Stop only at an application on each monitor.
-			if (!popup && !status_bubble) {
+			if (!popup && !status_bubble && !taskbar) {
 				applications.push_back(screen_rect(bounds));
 			}
 			if (!applications.empty() &&
@@ -743,11 +766,11 @@ struct Renderer::Impl {
 		}
 	}
 
-	void clip_browser_panels(MonitorScene &scene)
+	void clip_popup_regions(MonitorScene &scene)
 	{
 		const auto &bounds = scene.display.bounds;
 		std::vector<Rect> exclusions;
-		for (Rect panel : browser_panels) {
+		for (Rect panel : popup_regions) {
 			const Rect area = intersect(panel, screen_rect(bounds));
 			if (area.valid()) {
 				exclusions.push_back(area);
@@ -782,13 +805,13 @@ struct Renderer::Impl {
 				               static_cast<int>(area.top) - bounds.top,
 				               static_cast<int>(area.right) - bounds.left,
 				               static_cast<int>(area.bottom) - bounds.top),
-					"Set browser panel region");
+					"Set popup region");
 				check_win(CombineRgn(region.value, region.value, hole.value,
 				                     RGN_DIFF) != ERROR,
-				          "Exclude browser panel from snow");
+				          "Exclude popup from snow");
 			}
 			check_win(SetWindowRgn(scene.window, region.value, TRUE),
-			          "Clip snow around browser panels");
+			          "Clip snow around popups");
 			region.value = nullptr; // User32 owns the region after success.
 		}
 		scene.popup_exclusions = std::move(exclusions);
@@ -847,17 +870,16 @@ struct Renderer::Impl {
 				const auto traits = window_traits(window, name, style, ex);
 				// Keep native UI above the blocker even if it has not reached
 				// the worker snapshot yet.
-				if (browser_status_bubble(window, traits,
+				if (name == L"Shell_TrayWnd" ||
+				    name == L"Shell_SecondaryTrayWnd" ||
+				    browser_status_bubble(window, traits,
 				                          screen_rect(bounds))) {
 					anchor = HWND_TOPMOST;
 				} else if (anchor == HWND_TOPMOST && (ex & WS_EX_TOPMOST) &&
 				           name != overlay_class &&
 				           !is_shell_focus_proxy(name) && !(style & WS_CHILD) &&
-				           (std::find(taskbar_windows.begin(),
-				                      taskbar_windows.end(),
-				                      window) != taskbar_windows.end() ||
-				            (is_native_popup(traits) &&
-				             !is_browser_panel(traits)))) {
+				           is_native_popup(traits) &&
+				           !is_browser_panel(traits)) {
 					anchor = window;
 				}
 			}
@@ -871,7 +893,7 @@ struct Renderer::Impl {
 		popup_count = popups.size();
 		read_popup_stack(popups, taskbar_windows);
 		for (auto &s : monitors) {
-			clip_browser_panels(*s);
+			clip_popup_regions(*s);
 			const Rect monitor = screen_rect(s->display.bounds);
 			HWND anchor =
 				reinterpret_cast<HWND>(popup_anchor(popup_stack, monitor));
@@ -907,7 +929,7 @@ struct Renderer::Impl {
 				}
 			}
 			// A non-topmost anchor is allowed only ABOVE the first application.
-			// Stay below shell taskbars and native menus/tooltips, but never
+			// Stay above shell taskbars and below native menus/tooltips. Never
 			// follow a popup underneath an application with the entire
 			// monitor-sized snow layer.
 			const HWND insert_after = blocker

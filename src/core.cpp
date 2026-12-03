@@ -393,10 +393,8 @@ void Simulation::update(float dt, const Settings &settings,
 		// Flakes staged above this monitor can overlap another display.
 		if (auto hit = landscape.collide(old_x, old_y, p.x, p.y, settings, 0,
 		                                 bounds_)) {
-			const auto *surface = landscape.find(hit->id);
-			// Some flakes pass in front of windows and reach lower edges.
-			if (surface && (surface->snapshot.kind == SurfaceKind::taskbar ||
-			                random(0, 1) < 0.5f)) {
+			// Some flakes settle; others pass windows and the taskbar.
+			if (random(0, 1) < 0.5f) {
 				// Area grows quadratically with the size setting. Keep the
 				// original deposit at the default mean size of 6.
 				landscape.deposit(*hit, p.size * 0.07f * flake_size_ / 6.0f);

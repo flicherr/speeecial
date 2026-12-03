@@ -523,10 +523,9 @@ void App::show_menu()
 			          MenuMark::radio, settings_.height == 22);
 			menu.item(height, cmd_height + 40, tr(Text::deep), MenuMark::radio,
 			          settings_.height == 40);
-			menu.separator(sub);
-			menu.item(sub, cmd_clear, tr(Text::clear), MenuMark::none, false,
-			          MenuGlyph::clear);
 		}
+		menu.item(root, cmd_clear, tr(Text::clear), MenuMark::none, false,
+		          MenuGlyph::clear);
 		menu.item(root, cmd_cursor, tr(Text::cursor), MenuMark::toggle,
 		          settings_.cursor, MenuGlyph::cursor);
 		menu.section(root, tr(Text::application));

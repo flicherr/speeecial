@@ -48,7 +48,8 @@ The menu supports English and Russian. Choose **Language** to follow the system 
 | **Snowfall** | Stop new snowflakes or choose light, normal, or blizzard snowfall |
 | **Placement** | Show falling snow in front of windows or behind them |
 | **Wind** | Choose calm, gentle, or gusty wind |
-| **Snowbanks** | Enable snow on windows and the taskbar, collapsing, shaking, and melting; choose the depth or clear the snow |
+| **Snowbanks** | Enable snow on windows and the taskbar, collapsing, shaking, and melting; choose the depth |
+| **Clear all snow** | Remove accumulated snow from windows and the taskbar |
 | **Cursor interaction** | Deflect snowflakes with pointer movement |
 | **Performance** | Limit FPS and enable automatic pauses |
 | **Theme** | System (default), light, or dark menu theme |
@@ -68,7 +69,7 @@ Hover over the menu header to see the particle count and selected FPS limit.
 | **Stop** | Hides effects and freezes the simulation, preserving accumulated snow |
 | **Exit** | Closes the app completely |
 
-Select the active mode again to resume normal operation. To remove only accumulated snow, use **Snowbanks → Clear all snow**.
+Select the active mode again to resume normal operation. To remove only accumulated snow, use **Clear all snow** in the main tray menu, between **Snowbanks** and **Cursor interaction**.
 
 ## Settings and updates
 

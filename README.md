@@ -62,6 +62,8 @@ The menu supports English and Russian. Choose **Language** to follow the system 
 
 Hover over the menu header to see the particle count and selected FPS limit.
 
+Hold **Ctrl** and move the cursor directly next to a snowbank to push snow off a window edge or the taskbar. Only the area close to the cursor is affected; displaced snow falls onto lower surfaces. This works independently of **Cursor interaction**, including when snowfall is turned off.
+
 ### Pause and stop
 
 | Action | Result |

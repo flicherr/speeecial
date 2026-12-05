@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 
 namespace snow
 {
@@ -60,6 +61,39 @@ void subtract_blocker(Rect piece, Rect body, float radius,
 			append(intersect(cut, {body.right - inset, y, body.right, y + 1}));
 		}
 	}
+}
+
+// Closest point on a vertical snow column to the cursor's swept segment.
+// Testing both endpoints also handles parallel segments; the crossing test
+// covers intersections strictly inside both segments.
+std::pair<float, float> cursor_distance(float x, float top, float bottom,
+                                        Cursor cursor, float dt) noexcept
+{
+	const float sx = cursor.x - cursor.vx * dt, sy = cursor.y - cursor.vy * dt;
+	const float dx = cursor.x - sx, dy = cursor.y - sy;
+	float distance = std::numeric_limits<float>::max(), y = top;
+	const auto consider = [&](float cx, float cy, float snow_y) {
+		const float d2 = (x - cx) * (x - cx) + (snow_y - cy) * (snow_y - cy);
+		if (d2 < distance) {
+			distance = d2;
+			y = snow_y;
+		}
+	};
+	for (float edge : {top, bottom}) {
+		const float t = std::clamp(((x - sx) * dx + (edge - sy) * dy) /
+		                               std::max(dx * dx + dy * dy, 0.001f),
+		                           0.0f, 1.0f);
+		consider(sx + t * dx, sy + t * dy, edge);
+	}
+	consider(sx, sy, std::clamp(sy, top, bottom));
+	consider(cursor.x, cursor.y, std::clamp(cursor.y, top, bottom));
+	if (dx != 0) {
+		const float t = (x - sx) / dx, cy = sy + t * dy;
+		if (t >= 0 && t <= 1 && cy >= top && cy <= bottom) {
+			consider(x, cy, cy);
+		}
+	}
+	return {distance, y};
 }
 }
 
@@ -502,6 +536,96 @@ void Landscape::drop_snow(const Settings &settings)
 		e.vy = std::max(e.vy, 25.0f);
 		e.delay = 0;
 	}
+}
+
+bool Landscape::push_snow(Cursor cursor, float dt, const Settings &settings,
+                          Rect bounds)
+{
+	if (!cursor.active || !bounds.valid() || !std::isfinite(dt) || dt <= 0 ||
+	    dt > 0.1f || !std::isfinite(cursor.x) || !std::isfinite(cursor.y) ||
+	    !std::isfinite(cursor.vx) || !std::isfinite(cursor.vy) ||
+	    std::hypot(cursor.vx, cursor.vy) < 1) {
+		return false;
+	}
+	const float sx = cursor.x - cursor.vx * dt, sy = cursor.y - cursor.vy * dt;
+	if (!std::isfinite(sx) || !std::isfinite(sy) ||
+	    std::hypot(cursor.vx * dt, cursor.vy * dt) >= 700) {
+		return false;
+	}
+	bool changed = false;
+	for (auto &[id, surface] : surfaces_) {
+		(void)id;
+		if (!surface.enabled(settings) || surface.visible_regions.empty()) {
+			continue;
+		}
+		const auto &s = surface.snapshot;
+		const float radius = 10 * s.scale;
+		const Rect sweep{
+			std::min(sx, cursor.x) - radius, std::min(sy, cursor.y) - radius,
+			std::max(sx, cursor.x) + radius, std::max(sy, cursor.y) + radius};
+		const auto strip = surface.snow_bounds();
+		if (!strip.intersects(sweep) || !strip.intersects(bounds)) {
+			continue;
+		}
+		// Native popups are above the snow without cutting its render mask.
+		if (std::any_of(blockers_.begin(), blockers_.end(), [&](const auto &b) {
+				return b.native_popup && b.z_order < s.z_order &&
+			           b.rect.contains(cursor.x, cursor.y);
+			})) {
+			continue;
+		}
+		const float step = surface.snow.sample_x(1);
+		const auto heights = surface.snow.heights();
+		const auto first = static_cast<std::size_t>(
+			std::max(0.0f, std::floor((sweep.left - s.rect.left) / step)));
+		for (auto i = first; i < heights.size(); ++i) {
+			const float local_x = surface.snow.sample_x(i);
+			const float x = s.rect.left + local_x;
+			if (x > sweep.right) {
+				break;
+			}
+			const float height = surface.snow.height_at(local_x);
+			if (height < 0.15f || x < bounds.left || x >= bounds.right) {
+				continue;
+			}
+			for (const auto &region : surface.visible_regions) {
+				if (local_x < region.left || local_x >= region.right) {
+					continue;
+				}
+				const float top = std::max(
+					{s.rect.top - height, strip.top + region.top, bounds.top});
+				const float bottom = std::min(
+					{s.rect.top, strip.top + region.bottom, bounds.bottom});
+				if (top >= bottom) {
+					continue;
+				}
+				const auto [distance, y] =
+					cursor_distance(x, top, bottom, cursor, dt);
+				if (distance >= radius * radius ||
+				    emissions_.size() >= max_debris) {
+					continue;
+				}
+				if (emissions_.capacity() < max_debris) {
+					emissions_.reserve(max_debris);
+				}
+				// Removing a column once makes the swept brush independent of
+				// FPS. The existing profile interpolation softens the sides of
+				// the gap.
+				const float removed = surface.snow.remove_sample(i);
+				emissions_.push_back(
+					{x, y,
+				     std::clamp(cursor.vx * 0.25f, -300 * s.scale,
+				                300 * s.scale),
+				     65 * s.scale +
+				         std::clamp(cursor.vy * 0.1f, 0.0f, 150 * s.scale),
+				     std::clamp(height * 0.5f, 2 * s.scale, 12 * s.scale),
+				     std::min(removed * 0.6f, 5 * s.scale), s.id});
+				changed = true;
+				break;
+			}
+		}
+	}
+	return changed;
 }
 
 bool Landscape::needs_melting(const Settings &settings) const noexcept

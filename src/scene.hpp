@@ -95,6 +95,8 @@ class Landscape {
 
 	void clear_snow() noexcept;
 	void drop_snow(const Settings &settings);
+	bool push_snow(Cursor cursor, float dt, const Settings &settings,
+	               Rect bounds);
 	bool needs_melting(const Settings &settings) const noexcept;
 
 	std::uint64_t revision() const noexcept

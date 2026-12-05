@@ -1165,6 +1165,161 @@ void clear_snow_falls_offscreen()
 	        "Covered snow clears without bursting through foreground windows");
 }
 
+void cursor_pushes_local_snowbanks()
+{
+	for (float scale : {1.0f, 1.5f, 2.0f}) {
+		for (auto kind : {SurfaceKind::window, SurfaceKind::taskbar}) {
+			Settings settings;
+			settings.density = Density::off;
+			settings.cursor = settings.collapse = settings.shake = false;
+			auto w = window();
+			w.scale = scale;
+			w.kind = kind;
+			w.rect = {-240 * scale, 100 * scale, 240 * scale, 200 * scale};
+			const Rect bounds{-320 * scale, 0, 320 * scale, 320 * scale};
+			Landscape world;
+			sync(world, {w}, settings);
+			seed(world, w.id, 100);
+			const auto original = world.find(w.id)->snow;
+			const auto revision = original.revision();
+			// Sweep through the bank body. The endpoints are outside its
+			// middle.
+			const Cursor cursor{40 * scale, 90 * scale, 800 * scale, 0, true};
+			require(
+				world.push_snow(cursor, 0.1f, settings, bounds),
+				"Ctrl brushing works with snowfall and cursor reaction off");
+			const auto &bank = world.find(w.id)->snow;
+			require(bank.revision() > revision &&
+			            bank.height_at(240 * scale) == 0,
+			        "The swept path must remove the middle of the snowbank");
+			for (std::size_t i = 0; i < bank.heights().size(); ++i) {
+				const float x = w.rect.left + bank.sample_x(i);
+				if (x <= -50 * scale || x >= 50 * scale) {
+					require(bank.heights()[i] == original.heights()[i],
+					        "Snow outside the ten-DIP brush stays untouched");
+				}
+			}
+			require(!world.emissions().empty(),
+			        "Removed snow must become fragments");
+			for (const auto &e : world.emissions()) {
+				require(
+					e.x > -50 * scale && e.x < 50 * scale && e.source == w.id &&
+						e.vx > 0 && e.vy > 0 && e.delay == 0 && !e.fall_through,
+					"Fragments start locally, follow the push, and can land");
+			}
+			world.consume_emissions();
+			const auto after = bank.revision();
+			require(!world.push_snow(cursor, 0.1f, settings, bounds) &&
+			            world.emissions().empty() && bank.revision() == after,
+			        "Repeating the same brush must not duplicate removed snow");
+		}
+	}
+}
+
+void cursor_push_respects_visibility()
+{
+	Settings settings;
+	auto w = window();
+	for (auto state : {SurfaceState::hidden, SurfaceState::suspended,
+	                   SurfaceState::minimized, SurfaceState::visible}) {
+		Landscape world;
+		w.state = state;
+		sync(world, {w}, settings, {{{0, 0, 320, 320}, 0}});
+		seed(world, w.id, 100);
+		const auto revision = world.find(w.id)->snow.revision();
+		require(!world.push_snow({160, 90, 100, 0, true}, 0.1f, settings,
+		                         {0, 0, 320, 320}) &&
+		            world.find(w.id)->snow.revision() == revision,
+		        "Hidden or covered banks must not react to Ctrl brushing");
+	}
+	w.state = SurfaceState::visible;
+	Landscape world;
+	sync(world, {w}, settings, {{{120, 0, 200, 320}, 0}});
+	seed(world, w.id, 100);
+	const auto original = world.find(w.id)->snow;
+	require(world.push_snow({240, 90, 1600, 0, true}, 0.1f, settings,
+	                        {0, 0, 320, 320}),
+	        "Visible parts of a bank react");
+	const auto &bank = world.find(w.id)->snow;
+	for (std::size_t i = 0; i < bank.heights().size(); ++i) {
+		const float x = w.rect.left + bank.sample_x(i);
+		if (x >= 120 && x < 200) {
+			require(bank.heights()[i] == original.heights()[i],
+			        "A sweep must not erase the covered part of a bank");
+		}
+	}
+	world.consume_emissions();
+	seed(world, w.id, 100);
+	const auto revision = bank.revision();
+	for (Cursor cursor :
+	     {Cursor{100, 90, 100, 0, false}, Cursor{100, 40, 100, 0, true},
+	      Cursor{100, 90, 0, 0, true}, Cursor{100, 90, 9000, 0, true}}) {
+		world.push_snow(cursor, 0.1f, settings, {0, 0, 320, 320});
+	}
+	settings.windows = false;
+	world.push_snow({100, 90, 100, 0, true}, 0.1f, settings, {0, 0, 320, 320});
+	settings.windows = true;
+	world.push_snow({100, 90, 100, 0, true}, 0.1f, settings,
+	                {320, 0, 640, 320});
+	require(
+		bank.revision() == revision && world.emissions().empty(),
+		"Inactive, distant, stationary, warped, or disabled brushing is inert");
+}
+
+void cursor_push_is_frame_rate_independent()
+{
+	for (int fps : {20, 30, 60, 144, 240}) {
+		Landscape world;
+		sync(world, {window()});
+		seed(world, 1, 100);
+		Landscape reference = world;
+		reference.push_snow({240, 90, 1600, 0, true}, 0.1f, {},
+		                    {0, 0, 320, 320});
+		for (int i = 1; i <= fps; ++i) {
+			world.push_snow(
+				{80 + 160.0f * static_cast<float>(i) / static_cast<float>(fps),
+			     90, 160, 0, true},
+				1.0f / static_cast<float>(fps), {}, {0, 0, 320, 320});
+			world.consume_emissions();
+		}
+		require(std::equal(world.find(1)->snow.heights().begin(),
+		                   world.find(1)->snow.heights().end(),
+		                   reference.find(1)->snow.heights().begin()),
+		        "The same cursor sweep removes the same snow at every FPS");
+	}
+}
+
+void pushed_snow_lands_on_lower_surfaces()
+{
+	Landscape world;
+	Settings settings;
+	settings.density = Density::off;
+	settings.wind = Wind::calm;
+	settings.cursor = false;
+	sync(world, {window(), floor_surface()}, settings);
+	seed(world, 1, 100);
+	world.push_snow({160, 90, 10, 0, true}, 0.1f, settings, {0, 0, 320, 320});
+	Simulation sim(42);
+	sim.configure({0, 0, 320, 320}, 1, 0, 256);
+	for (const auto &e : world.emissions()) {
+		sim.emit(e);
+	}
+	world.consume_emissions();
+	require(sim.active_debris() > 0,
+	        "Pushed snow must animate without snowfall");
+	const float remaining = total(world.find(1)->snow);
+	Simulation *destinations[]{&sim};
+	for (int frame = 0; frame < 240; ++frame) {
+		sim.update(1.0f / 60, settings, world, {});
+		sim.transfer_outside(destinations);
+	}
+	require(total(world.find(1)->snow) == remaining,
+	        "Pushed snow must not settle back onto its source");
+	require(total(world.find(100)->snow) > 0,
+	        "Pushed snow must land on the taskbar");
+	require(sim.active_debris() == 0, "Pushed fragments must finish falling");
+}
+
 void bounded_fragment_pool_and_source_immunity()
 {
 	Landscape world;
@@ -1628,6 +1783,12 @@ int main()
 		{"pause_and_disabled_collapse", pause_and_disabled_collapse},
 		{"fragments_fall_to_taskbar", fragments_fall_to_taskbar},
 		{"clear_snow_falls_offscreen", clear_snow_falls_offscreen},
+		{"cursor_pushes_local_snowbanks", cursor_pushes_local_snowbanks},
+		{"cursor_push_respects_visibility", cursor_push_respects_visibility},
+		{"cursor_push_is_frame_rate_independent",
+	     cursor_push_is_frame_rate_independent},
+		{"pushed_snow_lands_on_lower_surfaces",
+	     pushed_snow_lands_on_lower_surfaces},
 		{"bounded_fragment_pool_and_source_immunity",
 	     bounded_fragment_pool_and_source_immunity},
 		{"fragments_cross_monitors", fragments_cross_monitors},

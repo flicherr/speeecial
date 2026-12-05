@@ -776,6 +776,114 @@ void fullscreen_transition(const Display &display)
 	}
 }
 
+void ctrl_snowbank_interaction(const Display &display)
+{
+	if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
+		throw std::runtime_error("Release Ctrl before the input test");
+	}
+
+	struct InputGuard {
+		POINT previous{};
+		bool pressed = false;
+
+		void control(bool down)
+		{
+			INPUT input{};
+			input.type = INPUT_KEYBOARD;
+			input.ki.wVk = VK_LCONTROL;
+			input.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+			check_win(SendInput(1, &input, sizeof(input)) == 1,
+			          "Send test Ctrl state");
+			pressed = down;
+			pump();
+		}
+
+		~InputGuard()
+		{
+			if (pressed) {
+				INPUT input{};
+				input.type = INPUT_KEYBOARD;
+				input.ki.wVk = VK_LCONTROL;
+				input.ki.dwFlags = KEYEVENTF_KEYUP;
+				SendInput(1, &input, sizeof(input));
+			}
+			SetCursorPos(previous.x, previous.y);
+		}
+	} input;
+
+	check_win(GetCursorPos(&input.previous),
+	          "Remember cursor before Ctrl test");
+	const auto bounds = screen_rect(display.bounds);
+	SurfaceSnapshot surface{777,
+	                        {bounds.left + 80, bounds.top + 180,
+	                         bounds.left + 480, bounds.top + 380},
+	                        display.scale,
+	                        5};
+	Settings settings;
+	settings.density = Density::off;
+	settings.cursor = settings.melt = false;
+	settings.pause_fullscreen = false;
+	Landscape world;
+	world.synchronize(std::span(&surface, 1), {}, settings, 0.1f, false);
+	for (float x = 0; x <= surface.rect.width(); x += 4) {
+		world.deposit({surface.id, x}, 100);
+	}
+	Renderer renderer(GetModuleHandleW(nullptr), nullptr, {display}, settings,
+	                  world);
+	renderer.update_policy(false, false);
+	renderer.tick(0.05f);
+	const auto idle = renderer.description();
+	renderer.tick(0.05f);
+	if (renderer.needs_animation() || !renderer.needs_cursor_poll() ||
+	    renderer.description() != idle) {
+		throw std::runtime_error("Idle bank polling submitted a composition "
+		                         "frame or failed to stay available");
+	}
+	const HWND foreground = GetForegroundWindow();
+	const int x = static_cast<int>(surface.rect.left + 180),
+			  y = static_cast<int>(surface.rect.top - 8 * display.scale);
+	check_win(SetCursorPos(x, y), "Position cursor over the test bank");
+	const auto revision = world.find(surface.id)->snow.revision();
+	renderer.tick(0.05f);
+	check_win(SetCursorPos(x + 4, y), "Move without Ctrl");
+	renderer.tick(0.05f);
+	if (world.find(surface.id)->snow.revision() != revision) {
+		throw std::runtime_error("Unmodified cursor movement removed snow");
+	}
+	input.control(true);
+	renderer.tick(0.05f);
+	check_win(SetCursorPos(x + 8, y), "Move with Ctrl");
+	renderer.tick(0.05f);
+	const auto &bank = world.find(surface.id)->snow;
+	if (bank.revision() == revision || bank.height_at(188) != 0 ||
+	    bank.height_at(300) == 0 || !renderer.needs_animation() ||
+	    GetForegroundWindow() != foreground) {
+		throw std::runtime_error("Ctrl brushing failed to remove local snow, "
+		                         "animate fragments, or preserve focus");
+	}
+	const POINT point{x + 8, y};
+	const HWND hit = WindowFromPoint(point);
+	DWORD process = 0;
+	GetWindowThreadProcessId(hit, &process);
+	if (process == GetCurrentProcessId()) {
+		throw std::runtime_error(
+			"Snow intercepted mouse input during Ctrl brushing");
+	}
+	const auto after = bank.revision();
+	for (bool suspended : {false, true}) {
+		renderer.update_policy(suspended, !suspended);
+		check_win(SetCursorPos(x + 80, y), "Move over hidden snow");
+		renderer.tick(0.05f);
+		check_win(SetCursorPos(x + 100, y), "Sweep hidden snow");
+		renderer.tick(0.05f);
+		if (bank.revision() != after || renderer.needs_cursor_poll()) {
+			throw std::runtime_error(
+				"Hidden or suspended snow responded to Ctrl brushing");
+		}
+	}
+	input.control(false);
+}
+
 void run_series(bool reuse_device, const std::vector<Display> &displays, Landscape &landscape)
 {
 	Settings settings;
@@ -828,6 +936,7 @@ int main()
 		ComApartment apartment;
 		window_inventory_membership();
 		const auto displays = enumerate_displays();
+		ctrl_snowbank_interaction(displays.front());
 		fullscreen_transition(displays.front());
 		Landscape landscape;
 		std::vector<SurfaceSnapshot> surfaces;

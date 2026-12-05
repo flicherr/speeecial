@@ -188,6 +188,17 @@ void SnowBank::retain(float fraction) noexcept
 	++revision_;
 }
 
+float SnowBank::remove_sample(std::size_t index) noexcept
+{
+	if (index >= heights_.size() || heights_[index] == 0) {
+		return 0;
+	}
+	const float removed = heights_[index];
+	heights_[index] = 0;
+	++revision_;
+	return removed;
+}
+
 Simulation::Simulation(std::uint32_t seed) : random_(seed) {}
 
 float Simulation::random(float lo, float hi)

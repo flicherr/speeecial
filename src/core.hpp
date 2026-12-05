@@ -92,6 +92,7 @@ class SnowBank {
 	void deposit(float x, float amount) noexcept;
 	void melt(float dt) noexcept;
 	void retain(float fraction) noexcept;
+	float remove_sample(std::size_t index) noexcept;
 	float height_at(float x) const noexcept;
 	float sample_x(std::size_t index) const noexcept;
 

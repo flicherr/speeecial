@@ -1464,7 +1464,8 @@ void Renderer::tick(float dt)
 {
 	Cursor cursor;
 	POINT point{};
-	if (impl_->settings.cursor && GetCursorPos(&point)) {
+	const bool pushing = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+	if ((impl_->settings.cursor || pushing) && GetCursorPos(&point)) {
 		cursor.x = static_cast<float>(point.x);
 		cursor.y = static_cast<float>(point.y);
 		if (impl_->cursor_valid && dt > 0.001f && dt < 0.1f) {
@@ -1477,6 +1478,23 @@ void Renderer::tick(float dt)
 		}
 		impl_->last_cursor = point;
 		impl_->cursor_valid = true;
+	} else {
+		impl_->cursor_valid = false;
+	}
+	bool pushed = false;
+	if (pushing) {
+		for (const auto &s : impl_->monitors) {
+			if (s->visible && s->active) {
+				pushed |=
+					impl_->landscape.push_snow(cursor, dt, impl_->settings,
+				                               screen_rect(s->display.bounds));
+			}
+		}
+		impl_->emit_pending();
+	}
+	// An idle cursor poll never submits an unchanged composition frame.
+	if (!pushed && !needs_animation() && !impl_->geometry_dirty) {
+		return;
 	}
 	impl_->active_simulations.clear();
 	for (auto &s : impl_->monitors) {
@@ -1522,8 +1540,9 @@ void Renderer::tick(float dt)
 	// Flush that last profile even when the normal repaint interval has not
 	// elapsed.
 	const bool stopping = !needs_animation();
-	if (impl_->bank_elapsed >= 0.125f || impl_->geometry_dirty || stopping) {
-		impl_->refresh_banks(stopping);
+	if (pushed || impl_->bank_elapsed >= 0.125f || impl_->geometry_dirty ||
+	    stopping) {
+		impl_->refresh_banks(pushed || stopping);
 	}
 	check(impl_->composition->Commit(), "Frame commit");
 	++impl_->commits;
@@ -1573,6 +1592,13 @@ bool Renderer::needs_animation() const noexcept
 		}
 	}
 	return false;
+}
+
+bool Renderer::needs_cursor_poll() const noexcept
+{
+	return !impl_->bank_graphics.empty() &&
+	       std::any_of(impl_->monitors.begin(), impl_->monitors.end(),
+	                   [](const auto &s) { return s->active && s->visible; });
 }
 
 std::size_t Renderer::particle_count() const noexcept

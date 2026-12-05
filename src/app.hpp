@@ -66,6 +66,7 @@ class App {
 	std::uint64_t graphics_rebuilds_ = 0;
 	ULONGLONG graphics_retry_at_ = 0, graphics_healthy_since_ = 0;
 	int timer_fps_ = 0;
+	bool cursor_polling_ = false;
 	std::string last_error_;
 	std::chrono::steady_clock::time_point last_frame_;
 	std::chrono::steady_clock::time_point next_frame_;

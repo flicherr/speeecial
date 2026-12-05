@@ -29,6 +29,7 @@ class Renderer {
 	void hide() noexcept;
 	void check_device() const;
 	bool needs_animation() const noexcept;
+	bool needs_cursor_poll() const noexcept;
 	std::size_t particle_count() const noexcept;
 	std::string description() const;
 

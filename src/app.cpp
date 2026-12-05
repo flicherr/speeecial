@@ -22,7 +22,8 @@ namespace
 constexpr auto control_class = L"speeecial.Control.1.0";
 constexpr UINT message_tray = WM_APP + 1;
 constexpr UINT message_policy = WM_APP + 3;
-constexpr UINT_PTR timer_frame = 1, timer_policy = 2, timer_rebuild = 3, timer_desktop = 4, timer_menu_tip = 5;
+constexpr UINT_PTR timer_frame = 1, timer_policy = 2, timer_rebuild = 3,
+				   timer_desktop = 4, timer_menu_tip = 5, timer_cursor = 6;
 constexpr UINT icon_id = 1;
 
 bool dark_taskbar() noexcept
@@ -139,6 +140,7 @@ App::~App()
 	if (window_) {
 		WTSUnRegisterSessionNotification(window_);
 		KillTimer(window_, timer_frame);
+		KillTimer(window_, timer_cursor);
 		KillTimer(window_, timer_policy);
 		KillTimer(window_, timer_rebuild);
 		KillTimer(window_, timer_desktop);
@@ -327,6 +329,8 @@ void App::report_error(const std::string &error, bool graphics_error) noexcept
 		if (graphics_error) {
 			graphics_healthy_since_ = 0;
 			KillTimer(window_, timer_frame);
+			KillTimer(window_, timer_cursor);
+			cursor_polling_ = false;
 			timer_fps_ = 0;
 			if (renderer_) {
 				renderer_->hide();
@@ -352,6 +356,8 @@ void App::rebuild()
 	rebuilding_ = true;
 	KillTimer(window_, timer_rebuild);
 	KillTimer(window_, timer_frame);
+	KillTimer(window_, timer_cursor);
+	cursor_polling_ = false;
 	timer_fps_ = 0;
 	try {
 		const auto displays = enumerate_displays();
@@ -390,6 +396,18 @@ void App::sync_timer()
 	const bool motion = tracker_ && tracker_->moving() && run_mode_ != RunMode::stopped && !locked_ && !display_off_ &&
 	                    !(settings_.pause_battery && on_battery());
 	const int desired = renderer_ && (renderer_->needs_animation() || motion) ? settings_.fps : 0;
+	const bool poll_cursor =
+		!desired && renderer_ && renderer_->needs_cursor_poll();
+	if (cursor_polling_ != poll_cursor) {
+		KillTimer(window_, timer_cursor);
+		cursor_polling_ = false;
+		if (poll_cursor) {
+			// Static banks need input polling, not continuous GPU frames.
+			check_win(SetTimer(window_, timer_cursor, 50, nullptr) != 0,
+			          "Create cursor poll timer");
+			cursor_polling_ = true;
+		}
+	}
 	if (timer_fps_ == desired) {
 		return;
 	}
@@ -1140,6 +1158,8 @@ LRESULT App::dispatch(UINT message, WPARAM wparam, LPARAM lparam)
 				renderer_->hide();
 			}
 			KillTimer(window_, timer_frame);
+			KillTimer(window_, timer_cursor);
+			cursor_polling_ = false;
 			timer_fps_ = 0;
 			SetTimer(window_, timer_rebuild, 250, nullptr);
 		}
@@ -1172,6 +1192,11 @@ LRESULT App::dispatch(UINT message, WPARAM wparam, LPARAM lparam)
 			update_menu_tip();
 		} else if (wparam == timer_frame) {
 			tick();
+		} else if (wparam == timer_cursor) {
+			if (cursor_polling_ && renderer_) {
+				renderer_->tick(0.05f);
+				sync_timer();
+			}
 		} else if (wparam == timer_rebuild) {
 			rebuild();
 		} else if (wparam == timer_desktop) {
